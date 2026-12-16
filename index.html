@@ -7,7 +7,9 @@
 <title>AI Autonomous Robot</title>
 
 <style>
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
 
 body {
   margin: 0;
@@ -17,7 +19,9 @@ body {
   font-family: Arial, sans-serif;
 }
 
-h2 { text-align: center; }
+h2 {
+  text-align: center;
+}
 
 .panel {
   background: #1c2935;
@@ -37,8 +41,13 @@ button {
   cursor: pointer;
 }
 
-button.stop { background: #c62828; }
-button.remote { background: #555; }
+button.stop {
+  background: #c62828;
+}
+
+button.remote {
+  background: #555;
+}
 
 button:disabled {
   opacity: 0.5;
@@ -65,7 +74,7 @@ canvas {
 }
 
 .status {
-  font-size: 17px;
+  font-size: 18px;
   font-weight: bold;
 }
 
@@ -78,7 +87,7 @@ canvas {
 
 <body>
 
-<h2>AI Autonomous Robot</h2>
+<h2>AI AUTONOMOUS ROBOT</h2>
 
 <div class="panel">
 
@@ -109,23 +118,23 @@ canvas {
 
 <div class="panel">
 
-  <p class="status" id="decision">ROBOT STOPPED</p>
+  <p class="status" id="decision">STOP</p>
 
   <p id="reason">Waiting for camera and AI</p>
 
-  <p>Known objects: <span id="total">0</span></p>
+  <p>Total objects: <span id="total">0</span></p>
 
-  <p>Near image zone: <span id="near">0</span></p>
+  <p>Near zone: <span id="near">0</span></p>
 
-  <p>Middle image zone: <span id="middle">0</span></p>
+  <p>Middle zone: <span id="middle">0</span></p>
 
-  <p>Far image zone: <span id="far">0</span></p>
+  <p>Far zone: <span id="far">0</span></p>
 
 </div>
 
 <div class="panel">
 
-  <b>Free-space segmentation</b>
+  <b>FREE SPACE DETECTION</b>
 
   <p>Near clear: <span id="nearFree">0%</span></p>
 
@@ -134,21 +143,21 @@ canvas {
   <p>Far clear: <span id="farFree">0%</span></p>
 
   <p class="small">
-    Green = estimated traversable region.
-    Red = other or uncertain region.
+    Green = estimated traversable surface.
+    Red = other or uncertain surface.
   </p>
 
   <p class="small">
-    Near/middle/far are image zones, not actual measured distances.
+    These are camera image zones, not actual distance measurements.
   </p>
 
 </div>
 
 <script type="module">
 
-// =====================================
-// IMPORT AI LIBRARIES
-// =====================================
+// ========================================
+// IMPORT LIBRARIES
+// ========================================
 
 import * as ort from
 "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs";
@@ -159,9 +168,10 @@ import {
 } from
 "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 
-// =====================================
-// HTML ELEMENTS
-// =====================================
+
+// ========================================
+// CAMERA AND CANVAS
+// ========================================
 
 const video = document.getElementById("video");
 
@@ -169,15 +179,30 @@ const canvas = document.getElementById("overlay");
 
 const ctx = canvas.getContext("2d");
 
-const connectionText =
-document.getElementById("connection");
+const FRAME_W = 640;
+const FRAME_H = 360;
 
-const modelStatus =
-document.getElementById("modelStatus");
+canvas.width = FRAME_W;
+canvas.height = FRAME_H;
 
-// =====================================
-// ESP32 BLE SETTINGS
-// =====================================
+const frame = document.createElement("canvas");
+
+frame.width = FRAME_W;
+frame.height = FRAME_H;
+
+const frameCtx = frame.getContext("2d");
+
+const yoloInput = document.createElement("canvas");
+
+yoloInput.width = 640;
+yoloInput.height = 640;
+
+const yoloCtx = yoloInput.getContext("2d");
+
+
+// ========================================
+// BLE SETTINGS
+// ========================================
 
 const SERVICE_UUID =
 "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -185,9 +210,15 @@ const SERVICE_UUID =
 const CHARACTERISTIC_UUID =
 "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
 
-// =====================================
-// MODEL SETTINGS
-// =====================================
+let bleDevice = null;
+let bleCharacteristic = null;
+
+let writeQueue = Promise.resolve();
+
+
+// ========================================
+// AI MODEL SETTINGS
+// ========================================
 
 const YOLO_URL =
 "https://raw.githubusercontent.com/4ps21ec133-sketch/self_driving/main/yolov8n.onnx";
@@ -195,9 +226,13 @@ const YOLO_URL =
 const SEGMENT_MODEL =
 "Xenova/segformer-b0-finetuned-ade-512-512";
 
-// =====================================
-// COCO OBJECT CLASSES
-// =====================================
+let yoloSession = null;
+let segmenter = null;
+
+
+// ========================================
+// COCO CLASSES
+// ========================================
 
 const COCO = [
 "person","bicycle","car","motorcycle","airplane","bus",
@@ -217,9 +252,10 @@ const COCO = [
 "teddy bear","hair drier","toothbrush"
 ];
 
-// =====================================
-// WALKABLE SEGMENTATION CLASSES
-// =====================================
+
+// ========================================
+// TRAVERSABLE SCENE CLASSES
+// ========================================
 
 const WALKABLE = new Set([
   "floor",
@@ -227,70 +263,32 @@ const WALKABLE = new Set([
   "sidewalk",
   "grass",
   "earth",
-  "path",
   "sand",
   "field",
-  "dirt track",
-  "land",
   "runway",
   "stairs",
   "stairway",
   "step"
 ]);
 
-// =====================================
-// GLOBAL VARIABLES
-// =====================================
 
-let yoloSession = null;
-
-let segmenter = null;
-
-let bleDevice = null;
-
-let bleCharacteristic = null;
+// ========================================
+// SYSTEM VARIABLES
+// ========================================
 
 let cameraReady = false;
-
 let aiReady = false;
-
 let autonomous = false;
-
 let busy = false;
 
 let currentCommand = "STOP";
 
-let writeQueue = Promise.resolve();
+let lastFrameSuccess = 0;
 
-let starting = false;
 
-const FRAME_W = 640;
-
-const FRAME_H = 360;
-
-// =====================================
-// IMAGE CANVASES
-// =====================================
-
-const frame = document.createElement("canvas");
-
-frame.width = FRAME_W;
-
-frame.height = FRAME_H;
-
-const frameCtx = frame.getContext("2d");
-
-const yoloInput = document.createElement("canvas");
-
-yoloInput.width = 640;
-
-yoloInput.height = 640;
-
-const yoloCtx = yoloInput.getContext("2d");
-
-// =====================================
+// ========================================
 // DISPLAY FUNCTION
-// =====================================
+// ========================================
 
 function status(id, message) {
 
@@ -298,9 +296,10 @@ function status(id, message) {
 
 }
 
-// =====================================
-// BLE SEND FUNCTION
-// =====================================
+
+// ========================================
+// SEND COMMAND TO ESP32
+// ========================================
 
 function sendBLE(message) {
 
@@ -309,22 +308,23 @@ function sendBLE(message) {
   const bytes = new TextEncoder().encode(message);
 
   writeQueue = writeQueue
-    .then(() => {
-      if (bleCharacteristic) {
-        return bleCharacteristic.writeValue(bytes);
-      }
-    })
+    .then(() => bleCharacteristic.writeValue(bytes))
     .catch(error => {
+
       console.error("BLE error:", error);
 
       currentCommand = "STOP";
+
+      status("connection", "BLE write failed");
+
     });
 
 }
 
-// =====================================
+
+// ========================================
 // ROBOT COMMAND
-// =====================================
+// ========================================
 
 function setCommand(command, reason) {
 
@@ -336,23 +336,22 @@ function setCommand(command, reason) {
 
 }
 
-// =====================================
+
+// ========================================
 // CONNECT ESP32
-// =====================================
+// ========================================
 
 async function connectBLE() {
 
   try {
 
-    if (!navigator.bluetooth) {
-      throw new Error("Use Chrome HTTPS for Bluetooth");
-    }
-
-    status("connection", "Searching for ESP32...");
+    status("connection", "Searching for AI_ROBOT...");
 
     const device = await navigator.bluetooth.requestDevice({
 
-      filters: [{ name: "AI_ROBOT" }],
+      filters: [
+        { name: "AI_ROBOT" }
+      ],
 
       optionalServices: [SERVICE_UUID]
 
@@ -380,12 +379,12 @@ async function connectBLE() {
     const server = await device.gatt.connect();
 
     const service =
-    await server.getPrimaryService(SERVICE_UUID);
+      await server.getPrimaryService(SERVICE_UUID);
 
     bleCharacteristic =
-    await service.getCharacteristic(CHARACTERISTIC_UUID);
+      await service.getCharacteristic(CHARACTERISTIC_UUID);
 
-    status("connection", "ESP32 connected");
+    status("connection", "ESP32 Connected");
 
     sendBLE("STOP");
 
@@ -397,28 +396,25 @@ async function connectBLE() {
 
     status("connection", "BLE connection failed");
 
-    alert("Bluetooth connection failed: " + error.message);
-
   }
 
 }
 
-// =====================================
+
+// ========================================
 // LOAD BOTH AI MODELS
-// =====================================
+// ========================================
 
 async function loadModels() {
 
   try {
 
-    aiReady = false;
-
-    modelStatus.textContent = "Loading YOLO...";
+    status("modelStatus", "Loading YOLO model...");
 
     ort.env.wasm.numThreads = 1;
 
     ort.env.wasm.wasmPaths =
-    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+      "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 
     yoloSession = await ort.InferenceSession.create(
 
@@ -430,8 +426,7 @@ async function loadModels() {
 
     );
 
-    modelStatus.textContent =
-    "YOLO loaded. Loading segmentation...";
+    status("modelStatus", "Loading free-space model...");
 
     segmenter = await pipeline(
 
@@ -447,8 +442,7 @@ async function loadModels() {
 
     aiReady = true;
 
-    modelStatus.textContent =
-    "Both AI models loaded successfully";
+    status("modelStatus", "Both AI models loaded");
 
   }
 
@@ -460,7 +454,7 @@ async function loadModels() {
 
     setCommand("STOP", "AI model loading failed");
 
-    modelStatus.textContent = "AI model loading failed";
+    status("modelStatus", "Model loading failed");
 
     throw error;
 
@@ -468,32 +462,23 @@ async function loadModels() {
 
 }
 
-// =====================================
+
+// ========================================
 // START CAMERA
-// =====================================
+// ========================================
 
 async function startSystem() {
 
-  if (starting) return;
-
-  starting = true;
-
-  const startBtn = document.getElementById("startBtn");
-
-  startBtn.disabled = true;
+  if (cameraReady && aiReady) {
+    status("modelStatus", "AI models already loaded");
+    return;
+  }
 
   try {
 
     status("modelStatus", "Starting camera...");
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-
-      throw new Error("Camera requires HTTPS");
-
-    }
-
-    const stream =
-    await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
 
       audio: false,
 
@@ -515,13 +500,9 @@ async function startSystem() {
 
     cameraReady = true;
 
-    canvas.width = FRAME_W;
-
-    canvas.height = FRAME_H;
-
     await loadModels();
 
-    setCommand("STOP", "AI ready. Select autonomous mode.");
+    setCommand("STOP", "AI ready - select autonomous mode");
 
   }
 
@@ -533,25 +514,18 @@ async function startSystem() {
 
     aiReady = false;
 
-    setCommand("STOP", error.message);
+    setCommand("STOP", "Camera or AI startup failed");
 
-    alert("Startup error: " + error.message);
-
-  }
-
-  finally {
-
-    starting = false;
-
-    startBtn.disabled = false;
+    status("modelStatus", "Startup failed");
 
   }
 
 }
 
-// =====================================
+
+// ========================================
 // AUTONOMOUS MODE
-// =====================================
+// ========================================
 
 function autoMode() {
 
@@ -581,9 +555,10 @@ function autoMode() {
 
 }
 
-// =====================================
+
+// ========================================
 // REMOTE MODE
-// =====================================
+// ========================================
 
 function remoteMode() {
 
@@ -597,23 +572,32 @@ function remoteMode() {
 
 }
 
-// =====================================
-// EMERGENCY STOP
-// =====================================
+
+// ========================================
+// STOP BUTTON
+// ========================================
 
 function emergencyStop() {
 
+  autonomous = false;
+
   currentCommand = "STOP";
+
+  // Enter camera mode and request STOP.
+  // This also works if the previous mode was REMOTE.
+
+  sendBLE("CAM");
 
   sendBLE("STOP");
 
-  setCommand("STOP", "Emergency stop requested");
+  setCommand("STOP", "Stop command sent");
 
 }
 
-// =====================================
-// PREPARE YOLO IMAGE
-// =====================================
+
+// ========================================
+// YOLO IMAGE PREPARATION
+// ========================================
 
 function prepareYOLO() {
 
@@ -622,8 +606,11 @@ function prepareYOLO() {
   yoloCtx.fillRect(0, 0, 640, 640);
 
   const scale = Math.min(
+
     640 / FRAME_W,
+
     640 / FRAME_H
+
   );
 
   const w = FRAME_W * scale;
@@ -636,30 +623,36 @@ function prepareYOLO() {
 
   yoloCtx.drawImage(frame, px, py, w, h);
 
-  const image =
-  yoloCtx.getImageData(0, 0, 640, 640);
+  const image = yoloCtx.getImageData(
+    0, 0, 640, 640
+  );
 
-  const data =
-  new Float32Array(3 * 640 * 640);
+  const data = new Float32Array(
+    3 * 640 * 640
+  );
 
   for (let i = 0; i < 640 * 640; i++) {
 
     data[i] = image.data[i * 4] / 255;
 
     data[640 * 640 + i] =
-    image.data[i * 4 + 1] / 255;
+      image.data[i * 4 + 1] / 255;
 
     data[2 * 640 * 640 + i] =
-    image.data[i * 4 + 2] / 255;
+      image.data[i * 4 + 2] / 255;
 
   }
 
   return {
 
     tensor: new ort.Tensor(
+
       "float32",
+
       data,
+
       [1, 3, 640, 640]
+
     ),
 
     scale,
@@ -672,9 +665,10 @@ function prepareYOLO() {
 
 }
 
-// =====================================
-// IOU
-// =====================================
+
+// ========================================
+// BOX OVERLAP
+// ========================================
 
 function iou(a, b) {
 
@@ -687,23 +681,24 @@ function iou(a, b) {
   const y2 = Math.min(a.y2, b.y2);
 
   const intersection =
-  Math.max(0, x2 - x1) *
-  Math.max(0, y2 - y1);
+    Math.max(0, x2 - x1) *
+    Math.max(0, y2 - y1);
 
   const areaA =
-  (a.x2 - a.x1) * (a.y2 - a.y1);
+    (a.x2 - a.x1) * (a.y2 - a.y1);
 
   const areaB =
-  (b.x2 - b.x1) * (b.y2 - b.y1);
+    (b.x2 - b.x1) * (b.y2 - b.y1);
 
   return intersection /
-  (areaA + areaB - intersection + 0.000001);
+    (areaA + areaB - intersection + 0.000001);
 
 }
 
-// =====================================
+
+// ========================================
 // YOLO OBJECT DETECTION
-// =====================================
+// ========================================
 
 async function detectObjects() {
 
@@ -717,8 +712,7 @@ async function detectObjects() {
 
   });
 
-  const result =
-  output[yoloSession.outputNames[0]];
+  const result = output[yoloSession.outputNames[0]];
 
   const dims = result.dims;
 
@@ -728,10 +722,18 @@ async function detectObjects() {
 
   const count = transposed ? dims[2] : dims[1];
 
+  if (!transposed && dims[2] !== 84) {
+
+    throw new Error("Unexpected YOLO output shape");
+
+  }
+
   function value(anchor, field) {
 
     return transposed
+
       ? values[field * count + anchor]
+
       : values[anchor * 84 + field];
 
   }
@@ -778,9 +780,9 @@ async function detectObjects() {
 
     x1 = Math.max(0, Math.min(FRAME_W, x1));
 
-    x2 = Math.max(0, Math.min(FRAME_W, x2));
-
     y1 = Math.max(0, Math.min(FRAME_H, y1));
+
+    x2 = Math.max(0, Math.min(FRAME_W, x2));
 
     y2 = Math.max(0, Math.min(FRAME_H, y2));
 
@@ -818,21 +820,30 @@ async function detectObjects() {
 
 }
 
-// =====================================
+
+// ========================================
 // FREE SPACE SEGMENTATION
-// =====================================
+// ========================================
 
 async function detectFreeSpace() {
 
   const blob = await new Promise(resolve => {
 
-    frame.toBlob(resolve, "image/jpeg", 0.85);
+    frame.toBlob(
+
+      resolve,
+
+      "image/jpeg",
+
+      0.85
+
+    );
 
   });
 
   if (!blob) {
 
-    throw new Error("Image preparation failed");
+    throw new Error("Segmentation image failed");
 
   }
 
@@ -842,7 +853,7 @@ async function detectFreeSpace() {
 
   if (!Array.isArray(results) || results.length === 0) {
 
-    throw new Error("Segmentation returned no result");
+    throw new Error("Segmentation returned no results");
 
   }
 
@@ -862,7 +873,13 @@ async function detectFreeSpace() {
 
     if (!WALKABLE.has(label)) continue;
 
-    const pixels = item.mask.data;
+    const mask = item.mask;
+
+    if (!mask || mask.data.length !== free.length) {
+      continue;
+    }
+
+    const pixels = mask.data;
 
     for (let i = 0; i < free.length; i++) {
 
@@ -890,9 +907,10 @@ async function detectFreeSpace() {
 
 }
 
-// =====================================
+
+// ========================================
 // FREE SPACE PERCENTAGE
-// =====================================
+// ========================================
 
 function regionFreeRatio(mask, x1, x2, y1, y2) {
 
@@ -928,9 +946,10 @@ function regionFreeRatio(mask, x1, x2, y1, y2) {
 
 }
 
-// =====================================
+
+// ========================================
 // DRAW SEGMENTATION
-// =====================================
+// ========================================
 
 function drawSegmentation(mask) {
 
@@ -944,8 +963,7 @@ function drawSegmentation(mask) {
 
   const smallCtx = small.getContext("2d");
 
-  const image =
-  smallCtx.createImageData(maskW, maskH);
+  const image = smallCtx.createImageData(maskW, maskH);
 
   for (let i = 0; i < free.length; i++) {
 
@@ -959,7 +977,9 @@ function drawSegmentation(mask) {
 
       image.data[i * 4 + 3] = 65;
 
-    } else {
+    }
+
+    else {
 
       image.data[i * 4] = 255;
 
@@ -975,13 +995,26 @@ function drawSegmentation(mask) {
 
   smallCtx.putImageData(image, 0, 0);
 
-  ctx.drawImage(small, 0, 0, FRAME_W, FRAME_H);
+  ctx.drawImage(
+
+    small,
+
+    0,
+
+    0,
+
+    FRAME_W,
+
+    FRAME_H
+
+  );
 
 }
 
-// =====================================
+
+// ========================================
 // DRAW YOLO BOXES
-// =====================================
+// ========================================
 
 function drawObjects(detections) {
 
@@ -994,27 +1027,38 @@ function drawObjects(detections) {
     ctx.strokeStyle = "#00d9ff";
 
     ctx.strokeRect(
+
       d.x1,
+
       d.y1,
+
       d.x2 - d.x1,
+
       d.y2 - d.y1
+
     );
 
     ctx.fillStyle = "#00d9ff";
 
     ctx.fillText(
-      d.name + " " + Math.round(d.score * 100) + "%",
+
+      d.name + " " +
+      Math.round(d.score * 100) + "%",
+
       d.x1,
+
       Math.max(15, d.y1 - 5)
+
     );
 
   }
 
 }
 
-// =====================================
-// DRAW NEAR / MIDDLE / FAR ZONES
-// =====================================
+
+// ========================================
+// DRAW CAMERA ZONES
+// ========================================
 
 function drawZones() {
 
@@ -1034,20 +1078,28 @@ function drawZones() {
 
   ctx.stroke();
 
-  ctx.strokeStyle = "yellow";
+  // Central travel corridor
+
+  ctx.strokeStyle = "#ffff00";
 
   ctx.strokeRect(
+
     FRAME_W * 0.30,
+
     FRAME_H * 0.45,
+
     FRAME_W * 0.40,
+
     FRAME_H * 0.53
+
   );
 
 }
 
-// =====================================
-// OBJECT COUNTS
-// =====================================
+
+// ========================================
+// COUNT OBJECTS IN IMAGE ZONES
+// ========================================
 
 function updateCounts(detections) {
 
@@ -1061,11 +1113,23 @@ function updateCounts(detections) {
 
     const cy = (d.y1 + d.y2) / 2;
 
-    if (cy >= FRAME_H * 0.78) near++;
+    if (cy >= FRAME_H * 0.78) {
 
-    else if (cy >= FRAME_H * 0.62) middle++;
+      near++;
 
-    else far++;
+    }
+
+    else if (cy >= FRAME_H * 0.62) {
+
+      middle++;
+
+    }
+
+    else {
+
+      far++;
+
+    }
 
   }
 
@@ -1079,73 +1143,120 @@ function updateCounts(detections) {
 
 }
 
-// =====================================
-// FREE SPACE COUNTS
-// =====================================
+
+// ========================================
+// DISPLAY FREE SPACE VALUES
+// ========================================
 
 function updateFreeUI(near, middle, far) {
 
-  status("nearFree", Math.round(near * 100) + "%");
+  status(
 
-  status("middleFree", Math.round(middle * 100) + "%");
+    "nearFree",
 
-  status("farFree", Math.round(far * 100) + "%");
+    Math.round(near * 100) + "%"
+
+  );
+
+  status(
+
+    "middleFree",
+
+    Math.round(middle * 100) + "%"
+
+  );
+
+  status(
+
+    "farFree",
+
+    Math.round(far * 100) + "%"
+
+  );
 
 }
 
-// =====================================
-// CHECK OBJECT IN ROBOT PATH
-// =====================================
+
+// ========================================
+// DETECT OBJECT IN NEAR/MIDDLE CORRIDOR
+// ========================================
 
 function objectBlocksPath(detections) {
 
   return detections.some(d => {
 
-    const cx = (d.x1 + d.x2) / 2;
+    // Central driving corridor
 
-    const cy = (d.y1 + d.y2) / 2;
+    const corridorLeft = FRAME_W * 0.30;
 
-    return (
+    const corridorRight = FRAME_W * 0.70;
 
-      cx > FRAME_W * 0.25 &&
+    // Near and middle area
 
-      cx < FRAME_W * 0.75 &&
+    const corridorTop = FRAME_H * 0.62;
 
-      cy > FRAME_H * 0.35
+    const corridorBottom = FRAME_H * 0.98;
 
-    );
+    // Check bounding box overlap
+
+    const overlapX =
+
+      d.x2 > corridorLeft &&
+
+      d.x1 < corridorRight;
+
+    const overlapY =
+
+      d.y2 > corridorTop &&
+
+      d.y1 < corridorBottom;
+
+    return overlapX && overlapY;
 
   });
 
 }
 
-// =====================================
+
+// ========================================
 // MAIN AI PROCESSING
-// =====================================
+// ========================================
 
 async function processFrame() {
 
   if (!cameraReady || !aiReady || busy) return;
+
+  if (video.readyState < 2) {
+
+    setCommand("STOP", "Camera frame unavailable");
+
+    return;
+
+  }
 
   busy = true;
 
   try {
 
     frameCtx.drawImage(
+
       video,
+
       0,
+
       0,
+
       FRAME_W,
+
       FRAME_H
+
     );
 
-    const [objects, freeMask] = await Promise.all([
+    // Run models sequentially to reduce phone load
 
-      detectObjects(),
+    const objects = await detectObjects();
 
-      detectFreeSpace()
-
-    ]);
+    const freeMask = await detectFreeSpace();
 
     ctx.clearRect(0, 0, FRAME_W, FRAME_H);
 
@@ -1157,48 +1268,96 @@ async function processFrame() {
 
     updateCounts(objects);
 
+    // NEAR ZONE
+
     const near = regionFreeRatio(
+
       freeMask,
-      0.30, 0.70,
-      0.78, 0.98
+
+      0.30,
+
+      0.70,
+
+      0.78,
+
+      0.98
+
     );
+
+    // MIDDLE ZONE
 
     const middle = regionFreeRatio(
+
       freeMask,
-      0.30, 0.70,
-      0.62, 0.78
+
+      0.30,
+
+      0.70,
+
+      0.62,
+
+      0.78
+
     );
 
+    // FAR ZONE
+
     const far = regionFreeRatio(
+
       freeMask,
-      0.30, 0.70,
-      0.45, 0.62
+
+      0.30,
+
+      0.70,
+
+      0.45,
+
+      0.62
+
     );
 
     updateFreeUI(near, middle, far);
 
-    const knownObstacle =
-    objectBlocksPath(objects);
+    // CHECK KNOWN OBJECTS
 
-    const segmentationBlocked =
-      near < 0.72 ||
-      middle < 0.68 ||
-      far < 0.62;
+    const obstacle = objectBlocksPath(objects);
 
-    if (knownObstacle) {
+    // =================================
+    // FINAL MOVEMENT DECISION
+    // =================================
+
+    if (obstacle) {
 
       setCommand(
+
         "STOP",
-        "YOLO object in robot path"
+
+        "Object detected in near/middle corridor"
+
       );
 
     }
 
-    else if (segmentationBlocked) {
+    else if (near < 0.72) {
 
       setCommand(
+
         "STOP",
-        "Path blocked or uncertain"
+
+        "Near zone is not clear"
+
+      );
+
+    }
+
+    else if (middle < 0.68) {
+
+      setCommand(
+
+        "STOP",
+
+        "Middle zone is not clear"
+
       );
 
     }
@@ -1206,11 +1365,16 @@ async function processFrame() {
     else {
 
       setCommand(
+
         "FORWARD",
-        "Both AI checks report clear path"
+
+        "Near and middle zones are clear"
+
       );
 
     }
+
+    lastFrameSuccess = Date.now();
 
   }
 
@@ -1218,7 +1382,13 @@ async function processFrame() {
 
     console.error("AI frame error:", error);
 
-    setCommand("STOP", "AI error - robot stopped");
+    setCommand(
+
+      "STOP",
+
+      "AI error - robot stopped"
+
+    );
 
   }
 
@@ -1230,44 +1400,65 @@ async function processFrame() {
 
 }
 
-// =====================================
+
+// ========================================
 // BUTTON EVENT LISTENERS
-// =====================================
+// ========================================
 
 document.getElementById("startBtn")
-.addEventListener("click", startSystem);
+  .addEventListener("click", startSystem);
 
 document.getElementById("bleBtn")
-.addEventListener("click", connectBLE);
+  .addEventListener("click", connectBLE);
 
 document.getElementById("autoBtn")
-.addEventListener("click", autoMode);
+  .addEventListener("click", autoMode);
 
 document.getElementById("remoteBtn")
-.addEventListener("click", remoteMode);
+  .addEventListener("click", remoteMode);
 
 document.getElementById("stopBtn")
-.addEventListener("click", emergencyStop);
+  .addEventListener("click", emergencyStop);
 
-// =====================================
-// AI LOOP
-// =====================================
 
-setInterval(processFrame, 900);
-
-// =====================================
-// BLE HEARTBEAT
-// =====================================
+// ========================================
+// AI PROCESSING TIMER
+// ========================================
 
 setInterval(() => {
 
-  if (autonomous && bleCharacteristic) {
+  processFrame();
 
-    sendBLE(currentCommand);
+}, 900);
+
+
+// ========================================
+// BLE HEARTBEAT
+// ========================================
+
+setInterval(() => {
+
+  if (!autonomous || !bleCharacteristic) return;
+
+  // Stop if camera/AI processing becomes stale.
+
+  if (
+    !lastFrameSuccess ||
+    Date.now() - lastFrameSuccess > 3000
+  ) {
+
+    currentCommand = "STOP";
+
+    status("decision", "STOP");
+
+    status("reason", "Camera or AI timeout");
 
   }
 
+  sendBLE(currentCommand);
+
 }, 400);
+
 
 </script>
 
