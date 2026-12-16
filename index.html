@@ -1,85 +1,48 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Robot - Camera Obstacle Detection</title>
+<title>AI Robot</title>
 
 <style>
-* { box-sizing: border-box; }
-
 body {
-  margin: 0;
-  padding: 14px;
   background: #101820;
   color: white;
-  font-family: Arial, sans-serif;
+  font-family: Arial;
+  text-align: center;
+  margin: 12px;
 }
 
-h2 { text-align: center; margin: 8px 0 15px; }
+h2 { margin: 12px; }
 
-.panel {
-  background: #1c2935;
-  padding: 13px;
-  border-radius: 12px;
-  margin-bottom: 13px;
+video {
+  width: 100%;
+  max-width: 500px;
+  border-radius: 10px;
+  background: black;
 }
 
 button {
-  border: 0;
-  border-radius: 8px;
   padding: 13px;
-  margin: 4px 2px;
+  margin: 5px;
+  border: none;
+  border-radius: 8px;
   color: white;
   background: #1769aa;
   font-weight: bold;
-  cursor: pointer;
 }
-
-button:disabled { opacity: .45; }
 
 .stop { background: #c62828; }
 .remote { background: #555; }
 .green { background: #16834b; }
 
-video {
-  display: none;
-}
-
-#cameraBox {
-  position: relative;
-  width: 100%;
-  background: black;
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-#cameraView {
-  display: block;
-  width: 100%;
-  height: auto;
-  transform: none;
-}
-
-#overlay {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.status {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 8px 0;
-}
-
-.value {
-  font-size: 23px;
-  font-weight: bold;
+.panel {
+  background: #1c2935;
+  border-radius: 12px;
+  padding: 14px;
+  margin: 12px 0;
 }
 
 .zones {
@@ -89,172 +52,135 @@ video {
 }
 
 .zone {
-  text-align: center;
-  padding: 12px 4px;
-  border-radius: 9px;
-  background: #263746;
+  padding: 12px 3px;
+  border-radius: 8px;
+  background: #293947;
 }
 
-.zone strong { display: block; font-size: 14px; }
-.zone span { display: block; font-size: 25px; margin-top: 5px; }
-.near { border-bottom: 4px solid #f44336; }
-.middle { border-bottom: 4px solid #ff9800; }
-.far { border-bottom: 4px solid #4caf50; }
+.zone h3 { font-size: 13px; }
 
-input {
-  width: 100%;
-  padding: 11px;
-  border-radius: 7px;
-  border: 0;
-  margin: 6px 0;
-  font-size: 16px;
+.count {
+  font-size: 30px;
+  font-weight: bold;
 }
+
+#near { color: #ff5555; }
+#middle { color: #ffb52e; }
+#far { color: #4ddd80; }
 
 .small {
-  color: #bdc9d4;
   font-size: 13px;
-  line-height: 1.5;
+  color: #bdc9d4;
 }
 
 #message {
   color: #ffdf70;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
-
-button:active { opacity: .7; }
 </style>
 </head>
 
 <body>
 
-<h2>AI ROBOT - LIVE CAMERA</h2>
+<h2>AI ROBOT</h2>
 
 <div class="panel">
-  <div class="status">
-    <b>Camera</b>
-    <span id="cameraStatus">OFF</span>
-  </div>
-
-  <div class="status">
-    <b>AI model</b>
-    <span id="modelStatus">Not loaded</span>
-  </div>
-
-  <div class="status">
-    <b>BLE</b>
-    <span id="bleStatus">Disconnected</span>
-  </div>
-
-  <div class="status">
-    <b>Mode</b>
-    <span id="modeStatus">REMOTE</span>
-  </div>
+  <p>Camera: <span id="cameraStatus">OFF</span></p>
+  <p>AI: <span id="aiStatus">NOT LOADED</span></p>
+  <p>BLE: <span id="bleStatus">DISCONNECTED</span></p>
+  <p>Mode: <span id="modeStatus">REMOTE</span></p>
 </div>
 
 <div class="panel">
-  <div id="cameraBox">
-    <video id="cameraView" autoplay playsinline muted></video>
-    <canvas id="overlay"></canvas>
-  </div>
 
-  <p class="small">
-    Green outline = virtual driving lane.
-    Red boxes = possible closer-than-background regions.
-  </p>
+  <video id="video" autoplay playsinline muted></video>
 
-  <button id="startCamera">1. START CAMERA + AI</button>
-  <button id="connectBLE">2. CONNECT ESP32 BLE</button>
-  <button id="cameraMode" class="green">CAMERA MODE</button>
-  <button id="remoteMode" class="remote">REMOTE MODE</button>
-  <button id="stopRobot" class="stop">EMERGENCY STOP</button>
+  <br>
+
+  <button id="startCamera">START CAMERA + AI</button>
+  <button id="connectBLE">CONNECT ESP32</button>
+
+  <br>
+
+  <button class="green" id="cameraMode">CAMERA MODE</button>
+  <button class="remote" id="remoteMode">REMOTE MODE</button>
+
+  <br>
+
+  <button class="stop" id="emergency">EMERGENCY STOP</button>
+
 </div>
 
 <div class="panel">
-  <h3>Obstacle zones</h3>
+
+  <h3>OBSTACLE REGION COUNTS</h3>
 
   <div class="zones">
-    <div class="zone near">
-      <strong>NEAR 0–3 m</strong>
-      <span id="nearCount">0</span>
-      <small>regions</small>
+
+    <div class="zone">
+      <h3>NEAR</h3>
+      <p>0–3 m</p>
+      <div class="count" id="near">0</div>
     </div>
 
-    <div class="zone middle">
-      <strong>MIDDLE 3–6 m</strong>
-      <span id="middleCount">0</span>
-      <small>regions</small>
+    <div class="zone">
+      <h3>MIDDLE</h3>
+      <p>3–6 m</p>
+      <div class="count" id="middle">0</div>
     </div>
 
-    <div class="zone far">
-      <strong>FAR 6–10 m</strong>
-      <span id="farCount">0</span>
-      <small>regions</small>
+    <div class="zone">
+      <h3>FAR</h3>
+      <p>6–10 m</p>
+      <div class="count" id="far">0</div>
     </div>
+
   </div>
 
-  <div class="status">
-    <b>Total possible regions</b>
-    <span class="value" id="totalCount">0</span>
-  </div>
+  <h3>Total regions: <span id="total">0</span></h3>
 
-  <div class="status">
-    <b>Lane status</b>
-    <span class="value" id="laneStatus">UNKNOWN</span>
-  </div>
+  <p>Robot command: <span id="command">STOP</span></p>
 
-  <div class="status">
-    <b>Robot command</b>
-    <span id="robotCommand">STOP</span>
-  </div>
-
-  <div class="status">
-    <b>AI processing</b>
-    <span id="fps">0 FPS</span>
-  </div>
 </div>
 
 <div class="panel">
-  <h3>Distance calibration</h3>
+
+  <h3>DISTANCE CALIBRATION</h3>
 
   <p class="small">
-    Keep a clearly visible object in the centre of the camera.
-    Enter its measured distance, then press Capture.
-    Repeat with the same object at a second known distance.
-    Use two well-separated distances, for example 1 m and 3 m.
+    Keep the same visible object near the centre of the camera.
+    Capture it at two known distances.
   </p>
 
-  <label>First known distance (metres)</label>
-  <input id="distance1" type="number" value="1" min="0.2" max="20" step="0.1">
-  <button id="capture1">CAPTURE FIRST POINT</button>
-  <p id="point1Status" class="small">First point not captured</p>
+  <input id="d1" type="number" value="1" min="0.2" step="0.1">
+  <button id="capture1">CAPTURE 1</button>
+
+  <p id="p1">Point 1 not captured</p>
 
   <hr>
 
-  <label>Second known distance (metres)</label>
-  <input id="distance2" type="number" value="3" min="0.2" max="20" step="0.1">
-  <button id="capture2">CAPTURE SECOND POINT</button>
-  <p id="point2Status" class="small">Second point not captured</p>
+  <input id="d2" type="number" value="3" min="0.2" step="0.1">
+  <button id="capture2">CAPTURE 2</button>
 
-  <p id="calibrationStatus">Calibration required.</p>
+  <p id="p2">Point 2 not captured</p>
+
+  <p id="calStatus">Calibration required</p>
+
 </div>
 
 <div class="panel">
-  <h3>System messages</h3>
-  <div id="message">Start the camera and load the AI model.</div>
+  <p id="message">Start camera to begin.</p>
 </div>
 
-<canvas id="frameCanvas" width="320" height="240"
+<canvas id="smallCanvas" width="160" height="120"
         style="display:none"></canvas>
 
 <script type="module">
 
-// ======================================
-// BLE SETTINGS - KEEP SAME AS ESP32
-// ======================================
-
-const DEVICE_NAME = "AI_ROBOT";
+// =================================
+// BLE SETTINGS
+// =================================
 
 const SERVICE_UUID =
 "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -262,135 +188,607 @@ const SERVICE_UUID =
 const CHARACTERISTIC_UUID =
 "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
 
-// ======================================
-// HTML ELEMENTS
-// ======================================
+const DEVICE_NAME = "AI_ROBOT";
 
-const video = document.getElementById("cameraView");
-const overlay = document.getElementById("overlay");
-const ctx = overlay.getContext("2d");
+// =================================
+// LIGHTWEIGHT SETTINGS
+// =================================
 
-const frameCanvas = document.getElementById("frameCanvas");
-const frameCtx = frameCanvas.getContext("2d", {
+const W = 160;
+const H = 120;
+
+const COLS = 8;
+const ROWS = 6;
+
+const PROCESS_INTERVAL = 700;
+
+// =================================
+// VARIABLES
+// =================================
+
+const video = document.getElementById("video");
+
+const canvas = document.getElementById("smallCanvas");
+
+const ctx = canvas.getContext("2d", {
   willReadFrequently: true
 });
 
-const $ = id => document.getElementById(id);
-
-// ======================================
-// SYSTEM VARIABLES
-// ======================================
-
-let stream = null;
-let depthModel = null;
-let depthData = null;
+let cameraStream = null;
+let model = null;
 
 let bleDevice = null;
 let bleCharacteristic = null;
 
 let bleConnected = false;
 let cameraRunning = false;
-let aiRunning = false;
+let busy = false;
 
 let mode = "REMOTE";
-let robotCommand = "STOP";
-
-let inferenceBusy = false;
-let lastFrameTime = 0;
-let fpsCount = 0;
-let fpsStart = performance.now();
+let command = "STOP";
 
 let point1 = null;
 let point2 = null;
-
 let calibration = null;
 
-let lastObstacleTime = 0;
-let clearFrames = 0;
+let timer = null;
+let nextProcess = 0;
 
-let nearCount = 0;
-let middleCount = 0;
-let farCount = 0;
+let latestDepth = null;
 
-// Camera processing size
-const W = 320;
-const H = 240;
-
-// Virtual lane boundaries.
-// The lane is narrower at the top and wider at the bottom.
-const LANE = {
-  topLeft: 0.40,
-  topRight: 0.60,
-  bottomLeft: 0.22,
-  bottomRight: 0.78,
-  topY: 0.20,
-  bottomY: 0.98
-};
-
-// ======================================
+// =================================
 // MESSAGE
-// ======================================
+// =================================
 
 function message(text) {
-  $("message").textContent = text;
+  document.getElementById("message").textContent = text;
 }
 
-// ======================================
-// SAFE BLE COMMAND QUEUE
-// ======================================
+// =================================
+// BLE WRITE QUEUE
+// =================================
 
 let writeQueue = Promise.resolve();
 
-function sendBLE(command) {
+function sendBLE(data) {
+
   if (!bleConnected || !bleCharacteristic) return;
 
   writeQueue = writeQueue.then(async () => {
+
     if (!bleConnected || !bleCharacteristic) return;
 
-    const bytes = new TextEncoder().encode(command);
+    const bytes = new TextEncoder().encode(data);
 
     if (bleCharacteristic.writeValueWithResponse) {
       await bleCharacteristic.writeValueWithResponse(bytes);
     } else {
       await bleCharacteristic.writeValue(bytes);
     }
+
   }).catch(error => {
-    message("BLE write error: " + error.message);
+    message("BLE error: " + error.message);
     safeStop();
   });
 }
 
-// ======================================
+// =================================
 // ROBOT COMMAND
-// ======================================
+// =================================
 
-function setCommand(command) {
-  if (robotCommand === command) return;
+function setCommand(data) {
 
-  robotCommand = command;
-  $("robotCommand").textContent = command;
+  if (command === data) return;
 
-  sendBLE(command);
+  command = data;
+
+  document.getElementById("command").textContent = data;
+
+  sendBLE(data);
 }
 
 function safeStop() {
-  robotCommand = "STOP";
-  $("robotCommand").textContent = "STOP";
-  $("laneStatus").textContent = "STOPPED";
-
-  if (bleConnected) sendBLE("STOP");
+  setCommand("STOP");
 }
 
-// ======================================
-// BLE CONNECTION
-// ======================================
+// =================================
+// CAMERA
+// =================================
+
+async function startCamera() {
+
+  try {
+
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 320 },
+        height: { ideal: 240 }
+      }
+    });
+
+    video.srcObject = cameraStream;
+
+    await video.play();
+
+    cameraRunning = true;
+
+    document.getElementById("cameraStatus").textContent = "ON";
+
+    message("Camera started. Loading AI...");
+
+    await loadModel();
+
+    startProcessing();
+
+  } catch (error) {
+
+    safeStop();
+
+    message("Camera error: " + error.message);
+
+  }
+}
+
+// =================================
+// LOAD DEPTH AI MODEL
+// =================================
+
+async function loadModel() {
+
+  if (model) return;
+
+  try {
+
+    document.getElementById("aiStatus").textContent = "LOADING";
+
+    const { pipeline, env } =
+      await import(
+        "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2"
+      );
+
+    env.allowLocalModels = false;
+
+    message("Downloading depth model. First load may take time.");
+
+    try {
+
+      model = await pipeline(
+        "depth-estimation",
+        "onnx-community/depth-anything-v2-small",
+        { device: "webgpu" }
+      );
+
+    } catch (gpuError) {
+
+      message("WebGPU unavailable. Trying CPU mode.");
+
+      model = await pipeline(
+        "depth-estimation",
+        "onnx-community/depth-anything-v2-small"
+      );
+
+    }
+
+    document.getElementById("aiStatus").textContent = "READY";
+
+    message("AI ready. Capture calibration points.");
+
+  } catch (error) {
+
+    model = null;
+
+    document.getElementById("aiStatus").textContent = "ERROR";
+
+    safeStop();
+
+    message("AI loading failed: " + error.message);
+
+  }
+}
+
+// =================================
+// GET DEPTH IMAGE
+// =================================
+
+function readDepth(result) {
+
+  const image = result.depth || result.predicted_depth;
+
+  if (!image || !image.data) {
+    throw new Error("Depth image unavailable");
+  }
+
+  return {
+    data: image.data,
+    width: image.width,
+    height: image.height,
+    channels: Math.max(
+      1,
+      Math.round(image.data.length /
+        (image.width * image.height))
+    )
+  };
+
+}
+
+// =================================
+// MEDIAN
+// =================================
+
+function median(values) {
+
+  values.sort((a, b) => a - b);
+
+  return values[Math.floor(values.length / 2)];
+
+}
+
+// =================================
+// DEPTH SAMPLE
+// =================================
+
+function getDepth(image, nx, ny) {
+
+  const x = Math.round(nx * (image.width - 1));
+  const y = Math.round(ny * (image.height - 1));
+
+  let values = [];
+
+  for (let dy = -1; dy <= 1; dy++) {
+
+    for (let dx = -1; dx <= 1; dx++) {
+
+      const px = Math.max(0,
+        Math.min(image.width - 1, x + dx));
+
+      const py = Math.max(0,
+        Math.min(image.height - 1, y + dy));
+
+      const index =
+        (py * image.width + px) * image.channels;
+
+      values.push(Number(image.data[index]));
+
+    }
+
+  }
+
+  return median(values);
+
+}
+
+// =================================
+// CALIBRATION CAPTURE
+// =================================
+
+function capturePoint(number) {
+
+  if (!latestDepth) {
+    message("Wait for AI to process a frame.");
+    return;
+  }
+
+  const distance = Number(
+    document.getElementById("d" + number).value
+  );
+
+  if (!Number.isFinite(distance) ||
+      distance < 0.2 || distance > 20) {
+
+    message("Enter a valid distance.");
+    return;
+  }
+
+  const raw = getDepth(latestDepth, 0.5, 0.5);
+
+  if (number === 1) {
+
+    point1 = { raw, distance };
+
+    document.getElementById("p1").textContent =
+      "Captured at " + distance + " m";
+
+  } else {
+
+    point2 = { raw, distance };
+
+    document.getElementById("p2").textContent =
+      "Captured at " + distance + " m";
+
+  }
+
+  updateCalibration();
+
+}
+
+// =================================
+// CALIBRATION
+// =================================
+
+function updateCalibration() {
+
+  calibration = null;
+
+  if (!point1 || !point2) {
+
+    document.getElementById("calStatus").textContent =
+      "Capture both points.";
+
+    safeStop();
+
+    return;
+  }
+
+  const difference = point2.raw - point1.raw;
+
+  if (Math.abs(difference) < 0.001) {
+
+    document.getElementById("calStatus").textContent =
+      "Calibration failed. Choose different distances.";
+
+    safeStop();
+
+    return;
+  }
+
+  const slope =
+    (point2.distance - point1.distance) / difference;
+
+  const intercept =
+    point1.distance - slope * point1.raw;
+
+  calibration = { slope, intercept };
+
+  document.getElementById("calStatus").textContent =
+    "Calibration complete";
+
+  message("Calibration ready.");
+
+  safeStop();
+
+}
+
+function toDistance(raw) {
+
+  if (!calibration) return null;
+
+  const distance =
+    calibration.slope * raw + calibration.intercept;
+
+  if (!Number.isFinite(distance)) return null;
+
+  return Math.max(0.1, Math.min(30, distance));
+
+}
+
+// =================================
+// BUILD DEPTH GRID
+// =================================
+
+function buildGrid(image) {
+
+  const cells = [];
+
+  for (let row = 0; row < ROWS; row++) {
+
+    for (let col = 0; col < COLS; col++) {
+
+      const nx = (col + 0.5) / COLS;
+      const ny = (row + 0.5) / ROWS;
+
+      // Centre driving area only
+      if (nx < 0.20 || nx > 0.80 ||
+          ny < 0.15 || ny > 0.98) {
+
+        cells.push(null);
+        continue;
+      }
+
+      const raw = getDepth(image, nx, ny);
+
+      const distance = toDistance(raw);
+
+      let zone = null;
+
+      if (distance !== null) {
+
+        if (distance <= 3) zone = "near";
+        else if (distance <= 6) zone = "middle";
+        else if (distance <= 10) zone = "far";
+
+      }
+
+      cells.push({
+        row,
+        col,
+        distance,
+        zone
+      });
+
+    }
+
+  }
+
+  return cells;
+
+}
+
+// =================================
+// COUNT CONNECTED REGIONS
+// =================================
+
+function countRegions(cells, zone) {
+
+  const occupied = new Set();
+
+  for (const cell of cells) {
+
+    if (cell && cell.zone === zone) {
+
+      occupied.add(cell.row + "," + cell.col);
+
+    }
+
+  }
+
+  const visited = new Set();
+
+  let count = 0;
+
+  for (const key of occupied) {
+
+    if (visited.has(key)) continue;
+
+    let stack = [key];
+
+    visited.add(key);
+
+    let size = 0;
+
+    while (stack.length) {
+
+      const current = stack.pop();
+
+      size++;
+
+      const parts = current.split(",").map(Number);
+
+      const r = parts[0];
+      const c = parts[1];
+
+      const neighbours = [
+        [r - 1, c],
+        [r + 1, c],
+        [r, c - 1],
+        [r, c + 1]
+      ];
+
+      for (const [nr, nc] of neighbours) {
+
+        const next = nr + "," + nc;
+
+        if (occupied.has(next) && !visited.has(next)) {
+
+          visited.add(next);
+
+          stack.push(next);
+
+        }
+
+      }
+
+    }
+
+    // Ignore single-cell noise
+    if (size >= 2) count++;
+
+  }
+
+  return count;
+
+}
+
+// =================================
+// UPDATE COUNTS
+// =================================
+
+function updateCounts(cells) {
+
+  const near = countRegions(cells, "near");
+  const middle = countRegions(cells, "middle");
+  const far = countRegions(cells, "far");
+
+  document.getElementById("near").textContent = near;
+  document.getElementById("middle").textContent = middle;
+  document.getElementById("far").textContent = far;
+
+  document.getElementById("total").textContent =
+    near + middle + far;
+
+  return near + middle + far;
+
+}
+
+// =================================
+// PROCESS ONE FRAME
+// =================================
+
+async function processFrame() {
+
+  if (!cameraRunning || !model || busy ||
+      video.readyState < 2) return;
+
+  busy = true;
+
+  try {
+
+    ctx.drawImage(video, 0, 0, W, H);
+
+    const result = await model(canvas);
+
+    latestDepth = readDepth(result);
+
+    if (calibration) {
+
+      const cells = buildGrid(latestDepth);
+
+      const total = updateCounts(cells);
+
+      // Camera mode control
+      if (mode === "CAM") {
+
+        if (total > 0) {
+          safeStop();
+        } else {
+          setCommand("FORWARD");
+        }
+
+      }
+
+    }
+
+  } catch (error) {
+
+    safeStop();
+
+    message("Processing error: " + error.message);
+
+  } finally {
+
+    busy = false;
+
+  }
+
+}
+
+// =================================
+// PROCESSING LOOP
+// =================================
+
+function startProcessing() {
+
+  if (timer) clearInterval(timer);
+
+  timer = setInterval(() => {
+
+    if (!busy) processFrame();
+
+  }, PROCESS_INTERVAL);
+
+}
+
+// =================================
+// BLE CONNECT
+// =================================
 
 async function connectBLE() {
+
   try {
+
     if (!navigator.bluetooth) {
-      throw new Error(
-        "Web Bluetooth is unavailable. Use supported Android Chrome over HTTPS."
-      );
+      throw new Error("Use Android Chrome over HTTPS.");
     }
 
     message("Searching for AI_ROBOT...");
@@ -403,15 +801,22 @@ async function connectBLE() {
     bleDevice.addEventListener(
       "gattserverdisconnected",
       () => {
+
         bleConnected = false;
         bleCharacteristic = null;
+
         mode = "REMOTE";
 
-        $("bleStatus").textContent = "Disconnected";
-        $("modeStatus").textContent = "REMOTE";
+        document.getElementById("bleStatus").textContent =
+          "DISCONNECTED";
+
+        document.getElementById("modeStatus").textContent =
+          "REMOTE";
 
         safeStop();
-        message("BLE disconnected. Robot must be controlled by remote.");
+
+        message("BLE disconnected.");
+
       }
     );
 
@@ -424,724 +829,153 @@ async function connectBLE() {
 
     bleConnected = true;
 
-    $("bleStatus").textContent = "Connected";
+    document.getElementById("bleStatus").textContent =
+      "CONNECTED";
 
-    await new Promise(resolve => setTimeout(resolve, 150));
-
-    message("ESP32 connected successfully.");
-
-    // Start in stopped state.
     await sendBLE("REMOTE");
 
+    message("ESP32 connected.");
+
   } catch (error) {
+
     bleConnected = false;
-    $("bleStatus").textContent = "Disconnected";
+
     message("BLE error: " + error.message);
+
   }
+
 }
 
-// ======================================
-// CAMERA START
-// ======================================
-
-async function startCamera() {
-  try {
-    if (!navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia) {
-      throw new Error("Camera requires HTTPS or localhost.");
-    }
-
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: { ideal: "environment" },
-        width: { ideal: 640 },
-        height: { ideal: 480 }
-      }
-    });
-
-    video.srcObject = stream;
-    await video.play();
-
-    cameraRunning = true;
-
-    $("cameraStatus").textContent = "ON";
-
-    overlay.width = W;
-    overlay.height = H;
-
-    message("Camera started. Loading AI model...");
-
-    await loadAI();
-
-    if (depthModel) {
-      safeStop();
-      processLoop();
-    }
-
-  } catch (error) {
-    cameraRunning = false;
-    safeStop();
-    message("Camera error: " + error.message);
-  }
-}
-
-// ======================================
-// LOAD DEPTH ANYTHING V2
-// ======================================
-
-async function loadAI() {
-  if (depthModel) return;
-
-  try {
-    $("modelStatus").textContent = "Loading...";
-
-    const { pipeline, env } =
-      await import(
-        "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2"
-      );
-
-    env.allowLocalModels = false;
-
-    message("Loading Depth Anything V2 Small. First download may take time.");
-
-    // Try WebGPU first.
-    try {
-      depthModel = await pipeline(
-        "depth-estimation",
-        "onnx-community/depth-anything-v2-small",
-        { device: "webgpu" }
-      );
-
-      message("AI model loaded using WebGPU.");
-    } catch (gpuError) {
-      message("WebGPU unavailable. Trying CPU/WASM...");
-
-      depthModel = await pipeline(
-        "depth-estimation",
-        "onnx-community/depth-anything-v2-small"
-      );
-
-      message("AI model loaded using CPU/WASM.");
-    }
-
-    $("modelStatus").textContent = "Ready";
-
-  } catch (error) {
-    depthModel = null;
-    $("modelStatus").textContent = "Error";
-    safeStop();
-
-    message("AI model failed: " + error.message);
-    throw error;
-  }
-}
-
-// ======================================
-// READ DEPTH OUTPUT
-// ======================================
-
-function getDepthImage(result) {
-  const image = result.depth || result.predicted_depth;
-
-  if (!image || !image.data) {
-    throw new Error("Depth model returned no readable depth image.");
-  }
-
-  return {
-    data: image.data,
-    width: image.width,
-    height: image.height,
-    channels: Math.max(
-      1,
-      Math.round(image.data.length / (image.width * image.height))
-    )
-  };
-}
-
-// ======================================
-// GET DEPTH VALUE AT POSITION
-// ======================================
-
-function sampleDepth(image, nx, ny, radius = 2) {
-  const cx = Math.round(nx * (image.width - 1));
-  const cy = Math.round(ny * (image.height - 1));
-
-  let values = [];
-
-  for (let y = -radius; y <= radius; y++) {
-    for (let x = -radius; x <= radius; x++) {
-      const px = Math.max(0, Math.min(image.width - 1, cx + x));
-      const py = Math.max(0, Math.min(image.height - 1, cy + y));
-
-      const index =
-        (py * image.width + px) * image.channels;
-
-      values.push(Number(image.data[index]));
-    }
-  }
-
-  values.sort((a, b) => a - b);
-
-  return values[Math.floor(values.length / 2)];
-}
-
-// ======================================
-// CALIBRATION
-// ======================================
-
-function captureCalibrationPoint(number) {
-  if (!depthData) {
-    message("Wait until AI processes a camera frame.");
-    return;
-  }
-
-  const distance = Number(
-    $("distance" + number).value
-  );
-
-  if (!Number.isFinite(distance) || distance < 0.2 ||
-      distance > 20) {
-    message("Enter a valid distance between 0.2 and 20 metres.");
-    return;
-  }
-
-  // Sample the centre of the image.
-  // Keep the calibration object in this area.
-  const raw = sampleDepth(depthData, 0.5, 0.5, 4);
-
-  if (number === 1) {
-    point1 = { raw, distance };
-
-    $("point1Status").textContent =
-      "Captured: depth " + raw.toFixed(2) +
-      " at " + distance + " m";
-  } else {
-    point2 = { raw, distance };
-
-    $("point2Status").textContent =
-      "Captured: depth " + raw.toFixed(2) +
-      " at " + distance + " m";
-  }
-
-  updateCalibration();
-}
-
-function updateCalibration() {
-  calibration = null;
-
-  if (!point1 || !point2) {
-    $("calibrationStatus").textContent =
-      "Capture both calibration points.";
-    safeStop();
-    return;
-  }
-
-  const rawDifference = point2.raw - point1.raw;
-
-  if (Math.abs(rawDifference) < 1) {
-    $("calibrationStatus").textContent =
-      "Calibration failed. Use two clearly different distances.";
-    safeStop();
-    return;
-  }
-
-  const slope =
-    (point2.distance - point1.distance) / rawDifference;
-
-  const intercept =
-    point1.distance - slope * point1.raw;
-
-  calibration = { slope, intercept };
-
-  $("calibrationStatus").textContent =
-    "Calibration complete. Estimated distances enabled.";
-
-  message("Calibration complete. Check distance estimates carefully.");
-  safeStop();
-}
-
-function depthToDistance(raw) {
-  if (!calibration) return null;
-
-  const d =
-    calibration.slope * raw + calibration.intercept;
-
-  if (!Number.isFinite(d)) return null;
-
-  return Math.max(0.1, Math.min(30, d));
-}
-
-// ======================================
-// VIRTUAL LANE GEOMETRY
-// ======================================
-
-function laneEdgesAt(y) {
-  const t = (y - LANE.topY) /
-            (LANE.bottomY - LANE.topY);
-
-  const p = Math.max(0, Math.min(1, t));
-
-  return {
-    left: LANE.topLeft +
-      (LANE.bottomLeft - LANE.topLeft) * p,
-
-    right: LANE.topRight +
-      (LANE.bottomRight - LANE.topRight) * p
-  };
-}
-
-function isInsideLane(x, y) {
-  if (y < LANE.topY || y > LANE.bottomY) return false;
-
-  const edge = laneEdgesAt(y);
-
-  return x >= edge.left && x <= edge.right;
-}
-
-// ======================================
-// OBSTACLE GRID
-// ======================================
-
-const COLS = 16;
-const ROWS = 12;
-
-function median(values) {
-  if (!values.length) return 0;
-
-  const sorted = [...values].sort((a, b) => a - b);
-
-  return sorted[Math.floor(sorted.length / 2)];
-}
-
-function analyseDepth(image) {
-  const cells = [];
-
-  for (let row = 0; row < ROWS; row++) {
-    for (let col = 0; col < COLS; col++) {
-      const nx = (col + 0.5) / COLS;
-      const ny = (row + 0.5) / ROWS;
-
-      if (!isInsideLane(nx, ny)) {
-        cells.push(null);
-        continue;
-      }
-
-      const raw = sampleDepth(image, nx, ny, 1);
-      const distance = depthToDistance(raw);
-
-      cells.push({
-        col, row, nx, ny, raw, distance,
-        obstacle: false
-      });
-    }
-  }
-
-  // Compare each lane row against its own median.
-  // This helps reduce floor/background false positives.
-  for (let row = 2; row < ROWS; row++) {
-    const rowCells = cells.filter(
-      c => c && c.row === row &&
-           c.distance !== null
-    );
-
-    if (rowCells.length < 3) continue;
-
-    const rowMedian = median(
-      rowCells.map(c => c.distance)
-    );
-
-    for (const cell of rowCells) {
-      // A cell must appear significantly closer than
-      // other points at approximately the same image height.
-      const difference = rowMedian - cell.distance;
-
-      if (difference > 0.45) {
-        cell.obstacle = true;
-      }
-    }
-  }
-
-  return cells;
-}
-
-// ======================================
-// COUNT CONNECTED REGIONS
-// ======================================
-
-function countRegions(cells) {
-  const occupied = new Set();
-
-  for (const c of cells) {
-    if (c && c.obstacle && c.distance !== null) {
-      occupied.add(c.row + "," + c.col);
-    }
-  }
-
-  const visited = new Set();
-  const regions = [];
-
-  for (const key of occupied) {
-    if (visited.has(key)) continue;
-
-    const stack = [key];
-    const group = [];
-
-    visited.add(key);
-
-    while (stack.length) {
-      const current = stack.pop();
-      group.push(current);
-
-      const [r, c] = current.split(",").map(Number);
-
-      const neighbours = [
-        [r - 1, c], [r + 1, c],
-        [r, c - 1], [r, c + 1]
-      ];
-
-      for (const [nr, nc] of neighbours) {
-        const next = nr + "," + nc;
-
-        if (occupied.has(next) && !visited.has(next)) {
-          visited.add(next);
-          stack.push(next);
-        }
-      }
-    }
-
-    // Ignore tiny isolated noise patches.
-    if (group.length >= 2) {
-      const groupCells = group.map(key => {
-        const [r, c] = key.split(",").map(Number);
-
-        return cells.find(
-          item => item && item.row === r && item.col === c
-        );
-      }).filter(Boolean);
-
-      const avgDistance = groupCells.reduce(
-        (sum, c) => sum + c.distance, 0
-      ) / groupCells.length;
-
-      regions.push({
-        cells: groupCells,
-        distance: avgDistance
-      });
-    }
-  }
-
-  return regions;
-}
-
-// ======================================
-// DRAW CAMERA OVERLAY
-// ======================================
-
-function drawOverlay(cells, regions) {
-  ctx.clearRect(0, 0, W, H);
-
-  // Draw virtual lane.
-  ctx.beginPath();
-  ctx.moveTo(LANE.topLeft * W, LANE.topY * H);
-  ctx.lineTo(LANE.topRight * W, LANE.topY * H);
-  ctx.lineTo(LANE.bottomRight * W, LANE.bottomY * H);
-  ctx.lineTo(LANE.bottomLeft * W, LANE.bottomY * H);
-  ctx.closePath();
-
-  ctx.fillStyle = "rgba(0,255,80,0.07)";
-  ctx.fill();
-
-  ctx.strokeStyle = "#00ff66";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // Draw obstacle cells.
-  for (const cell of cells) {
-    if (!cell || !cell.obstacle) continue;
-
-    const x = cell.nx * W;
-    const y = cell.ny * H;
-
-    ctx.fillStyle = "rgba(255,30,30,0.55)";
-    ctx.fillRect(
-      x - W / COLS / 2,
-      y - H / ROWS / 2,
-      W / COLS,
-      H / ROWS
-    );
-  }
-
-  // Draw detected connected regions.
-  for (const region of regions) {
-    const xs = region.cells.map(c => c.nx * W);
-    const ys = region.cells.map(c => c.ny * H);
-
-    const x1 = Math.min(...xs) - 10;
-    const y1 = Math.min(...ys) - 10;
-    const x2 = Math.max(...xs) + 10;
-    const y2 = Math.max(...ys) + 10;
-
-    ctx.strokeStyle = "#ff3030";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-
-    ctx.fillStyle = "white";
-    ctx.font = "11px Arial";
-    ctx.fillText(
-      region.distance.toFixed(1) + "m",
-      x1,
-      Math.max(12, y1 - 3)
-    );
-  }
-}
-
-// ======================================
-// PROCESS ONE CAMERA FRAME
-// ======================================
-
-async function processFrame() {
-  if (!cameraRunning || !depthModel ||
-      inferenceBusy || video.readyState < 2) {
-    return;
-  }
-
-  inferenceBusy = true;
-
-  try {
-    frameCtx.drawImage(video, 0, 0, W, H);
-
-    const result = await depthModel(frameCanvas);
-
-    depthData = getDepthImage(result);
-
-    const cells = analyseDepth(depthData);
-    const regions = countRegions(cells);
-
-    drawOverlay(cells, regions);
-
-    nearCount = 0;
-    middleCount = 0;
-    farCount = 0;
-
-    for (const region of regions) {
-      if (region.distance <= 3) {
-        nearCount++;
-      } else if (region.distance <= 6) {
-        middleCount++;
-      } else if (region.distance <= 10) {
-        farCount++;
-      }
-    }
-
-    $("nearCount").textContent = nearCount;
-    $("middleCount").textContent = middleCount;
-    $("farCount").textContent = farCount;
-
-    const total = regions.length;
-    $("totalCount").textContent = total;
-
-    const obstaclePresent = total > 0;
-
-    if (obstaclePresent) {
-      lastObstacleTime = performance.now();
-      clearFrames = 0;
-    } else {
-      clearFrames++;
-    }
-
-    // Stop immediately when a possible obstacle is detected.
-    if (mode === "CAM") {
-      if (!calibration) {
-        safeStop();
-        $("laneStatus").textContent = "CALIBRATE";
-      }
-      else if (obstaclePresent) {
-        safeStop();
-        $("laneStatus").textContent = "OBSTACLE";
-      }
-      else if (clearFrames >= 3) {
-        $("laneStatus").textContent = "CLEAR";
-        setCommand("FORWARD");
-      }
-      else {
-        safeStop();
-      }
-    } else {
-      $("laneStatus").textContent =
-        obstaclePresent ? "OBSTACLE" : "CLEAR";
-    }
-
-    // FPS calculation.
-    fpsCount++;
-
-    const now = performance.now();
-
-    if (now - fpsStart >= 1000) {
-      $("fps").textContent =
-        fpsCount + " frames/s";
-
-      fpsCount = 0;
-      fpsStart = now;
-    }
-
-    lastFrameTime = now;
-
-  } catch (error) {
-    safeStop();
-    $("laneStatus").textContent = "AI ERROR";
-    message("Frame processing error: " + error.message);
-  } finally {
-    inferenceBusy = false;
-  }
-}
-
-// ======================================
-// LIVE PROCESSING LOOP
-// ======================================
-
-let processTimer = null;
-
-function processLoop() {
-  if (processTimer) clearInterval(processTimer);
-
-  // Attempt a new prediction about every 180 ms.
-  // If the previous prediction is still running,
-  // the next frame is skipped instead of queued.
-  processTimer = setInterval(() => {
-    processFrame();
-  }, 180);
-}
-
-// ======================================
+// =================================
 // CAMERA MODE
-// ======================================
+// =================================
 
-async function enterCameraMode() {
+async function cameraMode() {
+
   if (!bleConnected) {
-    message("Connect ESP32 BLE first.");
+    message("Connect ESP32 first.");
     safeStop();
     return;
   }
 
-  if (!cameraRunning || !depthModel) {
-    message("Start camera and wait for AI model.");
+  if (!cameraRunning || !model) {
+    message("Start camera and wait for AI.");
     safeStop();
     return;
   }
 
   if (!calibration) {
-    message("Complete two-point distance calibration first.");
+    message("Complete calibration first.");
     safeStop();
     return;
   }
 
   mode = "CAM";
-  $("modeStatus").textContent = "CAMERA + BLE";
 
-  clearFrames = 0;
+  document.getElementById("modeStatus").textContent =
+    "CAMERA";
+
+  safeStop();
 
   await sendBLE("CAM");
-  safeStop();
 
-  message("Camera autonomous mode enabled. Waiting for clear frames.");
+  message("Camera mode enabled.");
+
 }
 
-// ======================================
+// =================================
 // REMOTE MODE
-// ======================================
+// =================================
 
-async function enterRemoteMode() {
+async function remoteMode() {
+
   mode = "REMOTE";
 
-  $("modeStatus").textContent = "REMOTE";
-
   safeStop();
+
+  document.getElementById("modeStatus").textContent =
+    "REMOTE";
+
   await sendBLE("REMOTE");
 
-  message("Remote control mode. Use FS-CT6B transmitter.");
+  message("Remote control enabled.");
+
 }
 
-// ======================================
+// =================================
 // EMERGENCY STOP
-// ======================================
+// =================================
 
 function emergencyStop() {
+
   safeStop();
-  message("Emergency STOP pressed.");
+
+  message("Emergency STOP.");
+
 }
 
-// ======================================
-// HEARTBEAT
-// ======================================
+// =================================
+// BLE HEARTBEAT
+// =================================
 
-// ESP32 stops if it does not receive a BLE command
-// for 1200 ms. Send the current command regularly.
 setInterval(() => {
+
   if (bleConnected && mode === "CAM") {
-    sendBLE(robotCommand);
-  }
-}, 350);
 
-// ======================================
-// CAMERA / BLE FAILURE WATCHDOG
-// ======================================
+    sendBLE(command);
+
+  }
+
+}, 450);
+
+// =================================
+// WATCHDOG
+// =================================
 
 setInterval(() => {
+
   if (mode === "CAM") {
+
     if (!bleConnected || !cameraRunning ||
-        !depthModel || !calibration) {
+        !model || !calibration) {
+
       safeStop();
+
     }
 
-    if (performance.now() - lastFrameTime > 2500) {
-      safeStop();
-      $("laneStatus").textContent = "NO CAMERA UPDATE";
-    }
   }
-}, 250);
 
-// ======================================
+}, 300);
+
+// =================================
 // BUTTONS
-// ======================================
+// =================================
 
-$("startCamera").addEventListener(
-  "click", startCamera
-);
+document.getElementById("startCamera")
+  .addEventListener("click", startCamera);
 
-$("connectBLE").addEventListener(
-  "click", connectBLE
-);
+document.getElementById("connectBLE")
+  .addEventListener("click", connectBLE);
 
-$("cameraMode").addEventListener(
-  "click", enterCameraMode
-);
+document.getElementById("cameraMode")
+  .addEventListener("click", cameraMode);
 
-$("remoteMode").addEventListener(
-  "click", enterRemoteMode
-);
+document.getElementById("remoteMode")
+  .addEventListener("click", remoteMode);
 
-$("stopRobot").addEventListener(
-  "click", emergencyStop
-);
+document.getElementById("emergency")
+  .addEventListener("click", emergencyStop);
 
-$("capture1").addEventListener(
-  "click", () => captureCalibrationPoint(1)
-);
+document.getElementById("capture1")
+  .addEventListener("click", () => capturePoint(1));
 
-$("capture2").addEventListener(
-  "click", () => captureCalibrationPoint(2)
-);
+document.getElementById("capture2")
+  .addEventListener("click", () => capturePoint(2));
 
-// ======================================
-// INITIAL STATE
-// ======================================
-
+// Initial safe state
 safeStop();
 
-$("message").textContent =
-  "1. Start camera. 2. Connect BLE. 3. Calibrate. 4. Select camera mode.";
-
 </script>
+
 </body>
 </html>
