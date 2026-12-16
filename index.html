@@ -1,28 +1,23 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI Autonomous Robot</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Robot Control</title>
 
 <style>
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
 body {
   margin: 0;
   padding: 12px;
   background: #101820;
   color: white;
-  font-family: Arial, sans-serif;
+  font-family: Arial;
 }
 
-h2 {
-  text-align: center;
-  color: #00e5ff;
-}
+h2 { text-align: center; color: #00e5ff; }
 
 .panel {
   background: #1c2935;
@@ -36,13 +31,10 @@ button {
   margin: 4px;
   border: 0;
   border-radius: 7px;
-  font-weight: bold;
   background: #00bcd4;
   color: #00151a;
-}
-
-button:disabled {
-  opacity: 0.5;
+  font-weight: bold;
+  cursor: pointer;
 }
 
 .controls {
@@ -51,20 +43,27 @@ button:disabled {
   justify-content: center;
 }
 
+.status {
+  text-align: center;
+  padding: 8px;
+  color: #00ff9d;
+  overflow-wrap: anywhere;
+}
+
 canvas {
   width: 100%;
-  max-width: 640px;
   display: block;
   margin: auto;
   background: black;
   border-radius: 8px;
 }
 
-.status {
-  text-align: center;
-  padding: 8px;
-  color: #00ff9d;
-  overflow-wrap: anywhere;
+#video {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .counts {
@@ -85,14 +84,6 @@ canvas {
   font-size: 25px;
   margin-top: 5px;
 }
-
-#video {
-  position: fixed;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
 </style>
 </head>
 
@@ -104,64 +95,52 @@ canvas {
   <div class="status" id="status">System Ready</div>
 
   <div class="controls">
-    <button onclick="connectBLE()">CONNECT ESP32</button>
-    <button onclick="startCamera()">START CAMERA</button>
-    <button onclick="startAI()">START AI</button>
+    <button id="connectBtn">CONNECT ESP32</button>
+    <button id="cameraBtn">START CAMERA</button>
+    <button id="aiBtn">START AI</button>
   </div>
 
   <div class="controls">
-    <button onclick="selectMode('CAM')">AUTONOMOUS MODE</button>
-    <button onclick="selectMode('REMOTE')">REMOTE MODE</button>
-    <button onclick="emergencyStop()" style="background:#ff5252">
+    <button id="camModeBtn">AUTONOMOUS MODE</button>
+    <button id="remoteModeBtn">REMOTE MODE</button>
+    <button id="stopBtn" style="background:#ff5252">
       EMERGENCY STOP
     </button>
   </div>
 </div>
 
 <div class="panel">
-  <h3>Live Camera + Lane View</h3>
+  <h3>LIVE CAMERA + LANE VIEW</h3>
   <video id="video" autoplay playsinline muted></video>
   <canvas id="view" width="320" height="240"></canvas>
 </div>
 
 <div class="panel">
-  <h3>Obstacle Count</h3>
+  <h3>OBSTACLE COUNT</h3>
 
   <div class="counts">
-    <div>
-      NEAR
-      <strong id="near">0</strong>
-    </div>
-
-    <div>
-      MIDDLE
-      <strong id="middle">0</strong>
-    </div>
-
-    <div>
-      FAR
-      <strong id="far">0</strong>
-    </div>
+    <div>NEAR<strong id="near">0</strong></div>
+    <div>MIDDLE<strong id="middle">0</strong></div>
+    <div>FAR<strong id="far">0</strong></div>
   </div>
 
-  <p class="status" id="total">Total obstacles: 0</p>
+  <p class="status" id="total">Total: 0</p>
 </div>
 
 <div class="panel">
-  <h3>Robot Information</h3>
+  <h3>ROBOT INFORMATION</h3>
+  <p>BLE: <span id="bleStatus">Disconnected</span></p>
   <p>Mode: <span id="mode">REMOTE</span></p>
   <p>Path: <span id="path">Waiting</span></p>
-  <p>Motor command: <span id="motor">STOP</span></p>
+  <p>Motor: <span id="motor">STOP</span></p>
   <p>AI: <span id="aiStatus">Not started</span></p>
 </div>
 
-<script type="module">
-
-import { pipeline } from
-"https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
+<script>
+"use strict";
 
 // =====================================
-// BLE SETTINGS - MATCH YOUR ESP32
+// ESP32 BLE SETTINGS
 // =====================================
 
 const SERVICE_UUID =
@@ -176,16 +155,15 @@ let bleCharacteristic = null;
 let currentMode = "REMOTE";
 let currentCommand = "STOP";
 
-let writeQueue = Promise.resolve();
-
 const encoder = new TextEncoder();
 
+let writeQueue = Promise.resolve();
+
 // =====================================
-// CAMERA SETTINGS
+// CAMERA
 // =====================================
 
 const video = document.getElementById("video");
-
 const view = document.getElementById("view");
 const ctx = view.getContext("2d");
 
@@ -199,11 +177,8 @@ let cameraStarted = false;
 let displayStarted = false;
 
 // =====================================
-// AI SETTINGS
+// AI
 // =====================================
-
-const MODEL_NAME =
-"onnx-community/depth-anything-v2-small";
 
 let depthModel = null;
 let aiStarted = false;
@@ -215,14 +190,48 @@ const GRID_W = 12;
 const GRID_H = 8;
 
 // =====================================
-// BLE CONNECTION
+// BUTTON CONNECTIONS
+// =====================================
+
+document.getElementById("connectBtn")
+.addEventListener("click", connectBLE);
+
+document.getElementById("cameraBtn")
+.addEventListener("click", startCamera);
+
+document.getElementById("aiBtn")
+.addEventListener("click", startAI);
+
+document.getElementById("camModeBtn")
+.addEventListener("click", () => selectMode("CAM"));
+
+document.getElementById("remoteModeBtn")
+.addEventListener("click", () => selectMode("REMOTE"));
+
+document.getElementById("stopBtn")
+.addEventListener("click", emergencyStop);
+
+// =====================================
+// STATUS
+// =====================================
+
+function setStatus(message) {
+  document.getElementById("status").textContent = message;
+}
+
+// =====================================
+// BLE CONNECT
 // =====================================
 
 async function connectBLE() {
 
   try {
 
-    setStatus("Searching for ESP32...");
+    if (!navigator.bluetooth) {
+      throw new Error("Web Bluetooth unavailable. Use Chrome on HTTPS.");
+    }
+
+    setStatus("Searching for AI_ROBOT...");
 
     bleDevice = await navigator.bluetooth.requestDevice({
       filters: [{ name: "AI_ROBOT" }],
@@ -236,14 +245,13 @@ async function connectBLE() {
 
     const server = await bleDevice.gatt.connect();
 
-    const service = await server.getPrimaryService(
-      SERVICE_UUID
-    );
+    const service = await server.getPrimaryService(SERVICE_UUID);
 
     bleCharacteristic =
-      await service.getCharacteristic(
-        CHARACTERISTIC_UUID
-      );
+      await service.getCharacteristic(CHARACTERISTIC_UUID);
+
+    document.getElementById("bleStatus").textContent =
+      "Connected";
 
     setStatus("ESP32 Connected");
 
@@ -256,24 +264,27 @@ async function connectBLE() {
 }
 
 // =====================================
-// BLE DISCONNECTED
+// BLE DISCONNECT
 // =====================================
 
 function bleDisconnected() {
 
   bleCharacteristic = null;
-
   currentMode = "REMOTE";
   currentCommand = "STOP";
 
+  document.getElementById("bleStatus").textContent =
+    "Disconnected";
+
   document.getElementById("mode").textContent = "REMOTE";
+  document.getElementById("motor").textContent = "STOP";
 
   setStatus("ESP32 Disconnected");
 
 }
 
 // =====================================
-// SEND BLE COMMAND
+// BLE SEND
 // =====================================
 
 function sendBLE(command) {
@@ -282,21 +293,23 @@ function sendBLE(command) {
     return Promise.resolve(false);
   }
 
-  const data = encoder.encode(command);
-
   const task = writeQueue.then(async () => {
 
     if (!bleCharacteristic) return false;
 
-    await bleCharacteristic.writeValue(data);
+    await bleCharacteristic.writeValue(
+      encoder.encode(command)
+    );
 
     return true;
 
   });
 
   writeQueue = task.catch(error => {
+
     console.error("BLE write error:", error);
     return false;
+
   });
 
   return task;
@@ -314,26 +327,20 @@ async function selectMode(newMode) {
     return;
   }
 
+  currentMode = newMode;
+  currentCommand = "STOP";
+
+  document.getElementById("mode").textContent = newMode;
+  document.getElementById("motor").textContent = "STOP";
+
   if (newMode === "CAM") {
-
-    currentMode = "CAM";
-    currentCommand = "STOP";
-
-    document.getElementById("mode").textContent = "CAM";
 
     await sendBLE("CAM");
     await sendBLE("STOP");
 
-    setStatus("Camera Autonomous Mode");
+    setStatus("Autonomous Camera Mode");
 
-  }
-
-  else if (newMode === "REMOTE") {
-
-    currentMode = "REMOTE";
-    currentCommand = "STOP";
-
-    document.getElementById("mode").textContent = "REMOTE";
+  } else {
 
     await sendBLE("REMOTE");
 
@@ -368,9 +375,6 @@ async function updateRobot(command) {
 // HEARTBEAT
 // =====================================
 
-// ESP32 timeout = 1200 ms.
-// Send latest command every 400 ms.
-
 setInterval(() => {
 
   if (
@@ -395,38 +399,40 @@ async function emergencyStop() {
   document.getElementById("motor").textContent = "STOP";
 
   if (bleCharacteristic) {
-
     await sendBLE("STOP");
-
   }
 
 }
 
 // =====================================
-// CAMERA START
+// START CAMERA
 // =====================================
 
 async function startCamera() {
 
   try {
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Camera API unavailable. Use HTTPS.");
+    if (!navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+
+      throw new Error("Camera requires HTTPS or localhost");
+
     }
 
     setStatus("Starting camera...");
 
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const stream =
+      await navigator.mediaDevices.getUserMedia({
 
-      video: {
-        facingMode: { ideal: "environment" },
-        width: { ideal: 640 },
-        height: { ideal: 480 }
-      },
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 640 },
+          height: { ideal: 480 }
+        },
 
-      audio: false
+        audio: false
 
-    });
+      });
 
     video.srcObject = stream;
 
@@ -439,7 +445,6 @@ async function startCamera() {
     if (!displayStarted) {
 
       displayStarted = true;
-
       requestAnimationFrame(drawLiveView);
 
     }
@@ -454,58 +459,39 @@ async function startCamera() {
 }
 
 // =====================================
-// LIVE CAMERA + LANE DISPLAY
+// LIVE CAMERA DISPLAY
 // =====================================
 
 function drawLiveView() {
 
   if (!displayStarted) return;
 
-  if (
-    cameraStarted &&
-    video.readyState >= 2
-  ) {
+  if (cameraStarted && video.readyState >= 2) {
 
-    ctx.drawImage(
-      video,
-      0,
-      0,
-      view.width,
-      view.height
-    );
+    ctx.drawImage(video, 0, 0, 320, 240);
 
-    // Lane boundaries
+    const left = 320 * 0.25;
+    const right = 320 * 0.75;
+    const top = 240 * 0.20;
+    const bottom = 240 * 0.95;
 
-    const left = view.width * 0.25;
-    const right = view.width * 0.75;
+    // Lane
 
     ctx.fillStyle = "rgba(0,150,255,0.10)";
-
-    ctx.fillRect(
-      left,
-      view.height * 0.20,
-      right - left,
-      view.height * 0.75
-    );
+    ctx.fillRect(left, top, right-left, bottom-top);
 
     ctx.strokeStyle = "#00ccff";
     ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, right-left, bottom-top);
 
-    ctx.strokeRect(
-      left,
-      view.height * 0.20,
-      right - left,
-      view.height * 0.75
-    );
-
-    // Near / middle / far zone lines
+    // Zone lines
 
     ctx.strokeStyle = "rgba(255,255,255,0.6)";
     ctx.lineWidth = 1;
 
     for (let i = 1; i <= 2; i++) {
 
-      const y = view.height * (0.20 + i * 0.25);
+      const y = top + i * (bottom-top) / 3;
 
       ctx.beginPath();
       ctx.moveTo(left, y);
@@ -514,24 +500,18 @@ function drawLiveView() {
 
     }
 
-    // Draw latest AI obstacle regions
+    // Obstacles from latest AI result
 
     ctx.strokeStyle = "#ff3030";
     ctx.lineWidth = 2;
 
     regions.forEach(region => {
 
-      const x = left +
-        region.x * (right - left) / GRID_W;
+      const x = left + region.x * (right-left) / GRID_W;
+      const y = top + region.y * (bottom-top) / GRID_H;
 
-      const y = view.height * 0.20 +
-        region.y * (view.height * 0.75) / GRID_H;
-
-      const w =
-        region.w * (right - left) / GRID_W;
-
-      const h =
-        region.h * (view.height * 0.75) / GRID_H;
+      const w = region.w * (right-left) / GRID_W;
+      const h = region.h * (bottom-top) / GRID_H;
 
       ctx.strokeRect(x, y, w, h);
 
@@ -544,30 +524,32 @@ function drawLiveView() {
 }
 
 // =====================================
-// LOAD AI MODEL
+// START AI
 // =====================================
 
 async function startAI() {
 
   if (!cameraStarted) {
-
     setStatus("Start camera first");
     return;
-
   }
 
   if (aiStarted) return;
 
   try {
 
+    setStatus("Loading AI library...");
+
+    const { pipeline } = await import(
+      "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2"
+    );
+
     document.getElementById("aiStatus").textContent =
       "Loading model...";
 
-    setStatus("Loading depth AI model...");
-
     depthModel = await pipeline(
       "depth-estimation",
-      MODEL_NAME
+      "onnx-community/depth-anything-v2-small"
     );
 
     aiStarted = true;
@@ -584,7 +566,7 @@ async function startAI() {
     console.error(error);
 
     document.getElementById("aiStatus").textContent =
-      "Model error";
+      "Error";
 
     setStatus("AI Error: " + error.message);
 
@@ -593,38 +575,17 @@ async function startAI() {
 }
 
 // =====================================
-// GET DEPTH VALUES
-// =====================================
-
-function getDepthArray(result) {
-
-  const depth = result.depth;
-
-  if (!depth || !depth.data) {
-    throw new Error("Depth data unavailable");
-  }
-
-  return {
-    data: depth.data,
-    width: depth.width,
-    height: depth.height
-  };
-
-}
-
-// =====================================
-// CALCULATE CELL AVERAGES
+// DEPTH ANALYSIS
 // =====================================
 
 function analyseDepth(depthInfo) {
 
   const data = depthInfo.data;
-
   const width = depthInfo.width;
   const height = depthInfo.height;
 
-  let minValue = Infinity;
-  let maxValue = -Infinity;
+  let min = Infinity;
+  let max = -Infinity;
 
   for (let i = 0; i < data.length; i++) {
 
@@ -632,12 +593,12 @@ function analyseDepth(depthInfo) {
 
     if (!Number.isFinite(value)) continue;
 
-    minValue = Math.min(minValue, value);
-    maxValue = Math.max(maxValue, value);
+    min = Math.min(min, value);
+    max = Math.max(max, value);
 
   }
 
-  const range = maxValue - minValue;
+  const range = max - min;
 
   if (!Number.isFinite(range) || range < 0.001) {
     return [];
@@ -652,10 +613,10 @@ function analyseDepth(depthInfo) {
     for (let gx = 0; gx < GRID_W; gx++) {
 
       const x1 = Math.floor(gx * width / GRID_W);
-      const x2 = Math.floor((gx + 1) * width / GRID_W);
+      const x2 = Math.floor((gx+1) * width / GRID_W);
 
       const y1 = Math.floor(gy * height / GRID_H);
-      const y2 = Math.floor((gy + 1) * height / GRID_H);
+      const y2 = Math.floor((gy+1) * height / GRID_H);
 
       let sum = 0;
       let count = 0;
@@ -681,8 +642,7 @@ function analyseDepth(depthInfo) {
 
   }
 
-  // Determine the approximate depth direction.
-  // This assumes the lower image normally shows closer ground.
+  // Estimate which depth direction is closer
 
   let topSum = 0;
   let bottomSum = 0;
@@ -710,43 +670,35 @@ function analyseDepth(depthInfo) {
   const topAvg = topSum / Math.max(1, topCount);
   const bottomAvg = bottomSum / Math.max(1, bottomCount);
 
-  const closerDirection =
-    bottomAvg >= topAvg ? 1 : -1;
+  const direction = bottomAvg >= topAvg ? 1 : -1;
 
   const threshold = Math.max(8, range * 0.12);
 
   const mask = [];
 
-  // Compare each cell against its own image row.
-  // Only the central lane is examined.
-
   for (let y = 0; y < GRID_H; y++) {
 
     mask[y] = [];
 
-    const rowValues = [];
+    const row = [];
 
     for (let x = 3; x <= 8; x++) {
-      rowValues.push(cells[y][x]);
+      row.push(cells[y][x]);
     }
 
-    rowValues.sort((a, b) => a - b);
+    row.sort((a,b) => a-b);
 
-    const baseline = (
-      rowValues[2] + rowValues[3]
-    ) / 2;
+    const baseline = (row[2] + row[3]) / 2;
 
     for (let x = 0; x < GRID_W; x++) {
 
-      if (x < 3 || x > 8 || y === 0) {
-
+      if (x < 3 || x > 8) {
         mask[y][x] = false;
         continue;
-
       }
 
       const difference =
-        (cells[y][x] - baseline) * closerDirection;
+        (cells[y][x] - baseline) * direction;
 
       mask[y][x] = difference > threshold;
 
@@ -759,23 +711,20 @@ function analyseDepth(depthInfo) {
 }
 
 // =====================================
-// FIND CONNECTED OBSTACLE REGIONS
+// FIND CONNECTED REGIONS
 // =====================================
 
 function findRegions(mask) {
 
   const visited = Array.from(
-    { length: GRID_H },
+    {length: GRID_H},
     () => Array(GRID_W).fill(false)
   );
 
   const found = [];
 
   const directions = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1]
+    [1,0],[-1,0],[0,1],[0,-1]
   ];
 
   for (let y = 0; y < GRID_H; y++) {
@@ -784,19 +733,18 @@ function findRegions(mask) {
 
       if (!mask[y][x] || visited[y][x]) continue;
 
-      const queue = [[x, y]];
-
+      const queue = [[x,y]];
       visited[y][x] = true;
 
       const group = [];
 
       while (queue.length) {
 
-        const [cx, cy] = queue.pop();
+        const [cx,cy] = queue.pop();
 
-        group.push([cx, cy]);
+        group.push([cx,cy]);
 
-        for (const [dx, dy] of directions) {
+        for (const [dx,dy] of directions) {
 
           const nx = cx + dx;
           const ny = cy + dy;
@@ -809,15 +757,13 @@ function findRegions(mask) {
           ) {
 
             visited[ny][nx] = true;
-            queue.push([nx, ny]);
+            queue.push([nx,ny]);
 
           }
 
         }
 
       }
-
-      // Ignore tiny isolated depth changes
 
       if (group.length < 2) continue;
 
@@ -826,33 +772,23 @@ function findRegions(mask) {
 
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
-
       const minY = Math.min(...ys);
       const maxY = Math.max(...ys);
 
-      const centerY = ys.reduce((a, b) => a + b, 0) /
-        ys.length;
+      const centerY =
+        ys.reduce((a,b) => a+b, 0) / ys.length;
 
-      let zone;
+      let zone = "far";
 
-      if (centerY >= 5) {
-        zone = "near";
-      }
-      else if (centerY >= 3) {
-        zone = "middle";
-      }
-      else {
-        zone = "far";
-      }
+      if (centerY >= 5) zone = "near";
+      else if (centerY >= 3) zone = "middle";
 
       found.push({
-
         x: minX,
         y: minY,
-        w: maxX - minX + 1,
-        h: maxY - minY + 1,
-        zone
-
+        w: maxX-minX+1,
+        h: maxY-minY+1,
+        zone: zone
       });
 
     }
@@ -864,51 +800,34 @@ function findRegions(mask) {
 }
 
 // =====================================
-// UPDATE OBSTACLE COUNTS
+// UPDATE COUNTS
 // =====================================
 
 function updateCounts(found) {
 
-  let nearCount = 0;
-  let middleCount = 0;
-  let farCount = 0;
+  let near = 0;
+  let middle = 0;
+  let far = 0;
 
   found.forEach(region => {
 
-    if (region.zone === "near") nearCount++;
-
-    else if (region.zone === "middle") middleCount++;
-
-    else farCount++;
+    if (region.zone === "near") near++;
+    else if (region.zone === "middle") middle++;
+    else far++;
 
   });
 
-  const total =
-    nearCount + middleCount + farCount;
+  const total = near + middle + far;
 
-  document.getElementById("near").textContent =
-    nearCount;
-
-  document.getElementById("middle").textContent =
-    middleCount;
-
-  document.getElementById("far").textContent =
-    farCount;
+  document.getElementById("near").textContent = near;
+  document.getElementById("middle").textContent = middle;
+  document.getElementById("far").textContent = far;
 
   document.getElementById("total").textContent =
     "Total obstacles: " + total;
 
-  if (total > 0) {
-
-    document.getElementById("path").textContent =
-      "OBSTACLE DETECTED";
-
-  } else {
-
-    document.getElementById("path").textContent =
-      "CLEAR";
-
-  }
+  document.getElementById("path").textContent =
+    total > 0 ? "OBSTACLE DETECTED" : "CLEAR";
 
   return total;
 
@@ -920,9 +839,7 @@ function updateCounts(found) {
 
 async function processAI() {
 
-  if (!aiStarted || !cameraStarted) return;
-
-  if (aiBusy) return;
+  if (!aiStarted || !cameraStarted || aiBusy) return;
 
   aiBusy = true;
 
@@ -938,35 +855,33 @@ async function processAI() {
 
     const result = await depthModel(aiCanvas);
 
-    const depthInfo = getDepthArray(result);
+    const depth = result.depth;
 
-    const detected = analyseDepth(depthInfo);
+    if (!depth || !depth.data) {
+      throw new Error("Depth data unavailable");
+    }
 
-    regions = detected;
+    regions = analyseDepth({
+      data: depth.data,
+      width: depth.width,
+      height: depth.height
+    });
 
-    const total = updateCounts(detected);
-
-    // Autonomous motor decision
+    const total = updateCounts(regions);
 
     if (currentMode === "CAM") {
 
       if (total > 0) {
-
         await updateRobot("STOP");
-
       } else {
-
         await updateRobot("FORWARD");
-
       }
 
     }
 
   } catch (error) {
 
-    console.error("AI processing error:", error);
-
-    // Fail safe: stop if AI processing fails in CAM mode
+    console.error(error);
 
     if (currentMode === "CAM") {
       await updateRobot("STOP");
@@ -978,29 +893,14 @@ async function processAI() {
 
   aiBusy = false;
 
-  // Run next inference after this one finishes
-
   if (aiStarted) {
-
     setTimeout(processAI, 250);
-
   }
 
 }
 
 // =====================================
-// STATUS
-// =====================================
-
-function setStatus(message) {
-
-  document.getElementById("status").textContent =
-    message;
-
-}
-
-// =====================================
-// PAGE CLOSE
+// PAGE CLEANUP
 // =====================================
 
 window.addEventListener("pagehide", () => {
