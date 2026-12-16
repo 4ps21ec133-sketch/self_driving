@@ -4,7 +4,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Robot Control</title>
+<title>YOLOv8n Autonomous Robot</title>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
 
 <style>
 * { box-sizing: border-box; }
@@ -14,10 +16,13 @@ body {
   padding: 12px;
   background: #101820;
   color: white;
-  font-family: Arial;
+  font-family: Arial, sans-serif;
 }
 
-h2 { text-align: center; color: #00e5ff; }
+h2 {
+  text-align: center;
+  color: #00e5ff;
+}
 
 .panel {
   background: #1c2935;
@@ -35,6 +40,10 @@ button {
   color: #00151a;
   font-weight: bold;
   cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
 }
 
 .controls {
@@ -89,7 +98,7 @@ canvas {
 
 <body>
 
-<h2>AI AUTONOMOUS ROBOT</h2>
+<h2>YOLOv8n AUTONOMOUS ROBOT</h2>
 
 <div class="panel">
   <div class="status" id="status">System Ready</div>
@@ -97,12 +106,12 @@ canvas {
   <div class="controls">
     <button id="connectBtn">CONNECT ESP32</button>
     <button id="cameraBtn">START CAMERA</button>
-    <button id="aiBtn">START AI</button>
+    <button id="aiBtn">START YOLO AI</button>
   </div>
 
   <div class="controls">
-    <button id="camModeBtn">AUTONOMOUS MODE</button>
-    <button id="remoteModeBtn">REMOTE MODE</button>
+    <button id="camBtn">AUTONOMOUS MODE</button>
+    <button id="remoteBtn">REMOTE MODE</button>
     <button id="stopBtn" style="background:#ff5252">
       EMERGENCY STOP
     </button>
@@ -116,7 +125,7 @@ canvas {
 </div>
 
 <div class="panel">
-  <h3>OBSTACLE COUNT</h3>
+  <h3>OBSTACLE COUNT IN DRIVING LANE</h3>
 
   <div class="counts">
     <div>NEAR<strong id="near">0</strong></div>
@@ -134,6 +143,7 @@ canvas {
   <p>Path: <span id="path">Waiting</span></p>
   <p>Motor: <span id="motor">STOP</span></p>
   <p>AI: <span id="aiStatus">Not started</span></p>
+  <p>Inference: <span id="speed">--</span></p>
 </div>
 
 <script>
@@ -164,33 +174,70 @@ let writeQueue = Promise.resolve();
 // =====================================
 
 const video = document.getElementById("video");
+
 const view = document.getElementById("view");
 const ctx = view.getContext("2d");
 
 const aiCanvas = document.createElement("canvas");
-aiCanvas.width = 160;
-aiCanvas.height = 120;
+aiCanvas.width = 320;
+aiCanvas.height = 240;
 
 const aiCtx = aiCanvas.getContext("2d");
+
+const inputCanvas = document.createElement("canvas");
+inputCanvas.width = 320;
+inputCanvas.height = 320;
+
+const inputCtx = inputCanvas.getContext("2d");
 
 let cameraStarted = false;
 let displayStarted = false;
 
 // =====================================
-// AI
+// YOLO SETTINGS
 // =====================================
 
-let depthModel = null;
+const MODEL_URL = "./yolov8n.onnx";
+const MODEL_SIZE = 320;
+
+const CONFIDENCE = 0.45;
+const IOU_THRESHOLD = 0.45;
+
+let session = null;
 let aiStarted = false;
 let aiBusy = false;
 
-let regions = [];
+let detections = [];
+let laneDetections = [];
 
-const GRID_W = 12;
-const GRID_H = 8;
+let modelInputName = null;
+let modelOutputName = null;
 
 // =====================================
-// BUTTON CONNECTIONS
+// COCO 80 CLASSES
+// =====================================
+
+const classes = [
+"person","bicycle","car","motorcycle","airplane",
+"bus","train","truck","boat","traffic light",
+"fire hydrant","stop sign","parking meter","bench",
+"bird","cat","dog","horse","sheep","cow",
+"elephant","bear","zebra","giraffe","backpack",
+"umbrella","handbag","tie","suitcase","frisbee",
+"skis","snowboard","sports ball","kite","baseball bat",
+"baseball glove","skateboard","surfboard","tennis racket",
+"bottle","wine glass","cup","fork","knife","spoon",
+"bowl","banana","apple","sandwich","orange","broccoli",
+"carrot","hot dog","pizza","donut","cake","chair",
+"couch","potted plant","bed","dining table","toilet",
+"tv","laptop","mouse","remote","keyboard","cell phone",
+"microwave","oven","toaster","sink","refrigerator",
+"book","clock","vase","scissors","teddy bear",
+"hair drier","toothbrush"
+];
+
+// =====================================
+// BUTTONS
 // =====================================
 
 document.getElementById("connectBtn")
@@ -202,10 +249,10 @@ document.getElementById("cameraBtn")
 document.getElementById("aiBtn")
 .addEventListener("click", startAI);
 
-document.getElementById("camModeBtn")
+document.getElementById("camBtn")
 .addEventListener("click", () => selectMode("CAM"));
 
-document.getElementById("remoteModeBtn")
+document.getElementById("remoteBtn")
 .addEventListener("click", () => selectMode("REMOTE"));
 
 document.getElementById("stopBtn")
@@ -228,7 +275,7 @@ async function connectBLE() {
   try {
 
     if (!navigator.bluetooth) {
-      throw new Error("Web Bluetooth unavailable. Use Chrome on HTTPS.");
+      throw new Error("Use Android Chrome with HTTPS and Bluetooth enabled");
     }
 
     setStatus("Searching for AI_ROBOT...");
@@ -245,7 +292,8 @@ async function connectBLE() {
 
     const server = await bleDevice.gatt.connect();
 
-    const service = await server.getPrimaryService(SERVICE_UUID);
+    const service =
+      await server.getPrimaryService(SERVICE_UUID);
 
     bleCharacteristic =
       await service.getCharacteristic(CHARACTERISTIC_UUID);
@@ -261,15 +309,17 @@ async function connectBLE() {
     setStatus("BLE Error: " + error.message);
 
   }
+
 }
 
 // =====================================
-// BLE DISCONNECT
+// BLE DISCONNECTED
 // =====================================
 
 function bleDisconnected() {
 
   bleCharacteristic = null;
+
   currentMode = "REMOTE";
   currentCommand = "STOP";
 
@@ -372,7 +422,7 @@ async function updateRobot(command) {
 }
 
 // =====================================
-// HEARTBEAT
+// HEARTBEAT EVERY 400 ms
 // =====================================
 
 setInterval(() => {
@@ -402,6 +452,12 @@ async function emergencyStop() {
     await sendBLE("STOP");
   }
 
+  if (currentMode === "REMOTE") {
+    setStatus("Use the physical remote to stop in REMOTE mode");
+  } else {
+    setStatus("Emergency STOP sent");
+  }
+
 }
 
 // =====================================
@@ -412,11 +468,8 @@ async function startCamera() {
 
   try {
 
-    if (!navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia) {
-
-      throw new Error("Camera requires HTTPS or localhost");
-
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Camera requires HTTPS");
     }
 
     setStatus("Starting camera...");
@@ -470,23 +523,29 @@ function drawLiveView() {
 
     ctx.drawImage(video, 0, 0, 320, 240);
 
-    const left = 320 * 0.25;
-    const right = 320 * 0.75;
-    const top = 240 * 0.20;
-    const bottom = 240 * 0.95;
+    const left = 80;
+    const right = 240;
+    const top = 48;
+    const bottom = 228;
 
-    // Lane
+    // Driving lane
 
     ctx.fillStyle = "rgba(0,150,255,0.10)";
     ctx.fillRect(left, top, right-left, bottom-top);
 
     ctx.strokeStyle = "#00ccff";
     ctx.lineWidth = 2;
-    ctx.strokeRect(left, top, right-left, bottom-top);
 
-    // Zone lines
+    ctx.strokeRect(
+      left,
+      top,
+      right-left,
+      bottom-top
+    );
 
-    ctx.strokeStyle = "rgba(255,255,255,0.6)";
+    // Near/middle/far zones
+
+    ctx.strokeStyle = "rgba(255,255,255,0.65)";
     ctx.lineWidth = 1;
 
     for (let i = 1; i <= 2; i++) {
@@ -500,20 +559,43 @@ function drawLiveView() {
 
     }
 
-    // Obstacles from latest AI result
+    // Draw detections
 
-    ctx.strokeStyle = "#ff3030";
-    ctx.lineWidth = 2;
+    detections.forEach(d => {
 
-    regions.forEach(region => {
+      const x = d.x;
+      const y = d.y;
+      const w = d.w;
+      const h = d.h;
 
-      const x = left + region.x * (right-left) / GRID_W;
-      const y = top + region.y * (bottom-top) / GRID_H;
-
-      const w = region.w * (right-left) / GRID_W;
-      const h = region.h * (bottom-top) / GRID_H;
+      ctx.strokeStyle = d.inLane ? "#ff3030" : "#ffff00";
+      ctx.lineWidth = 2;
 
       ctx.strokeRect(x, y, w, h);
+
+      const label =
+        d.name + " " + Math.round(d.score * 100) + "%";
+
+      ctx.font = "10px Arial";
+
+      const textWidth = ctx.measureText(label).width;
+
+      ctx.fillStyle = d.inLane ? "#ff3030" : "#b5a500";
+
+      ctx.fillRect(
+        x,
+        Math.max(0, y - 14),
+        textWidth + 5,
+        14
+      );
+
+      ctx.fillStyle = "white";
+
+      ctx.fillText(
+        label,
+        x + 2,
+        Math.max(10, y - 3)
+      );
 
     });
 
@@ -524,7 +606,7 @@ function drawLiveView() {
 }
 
 // =====================================
-// START AI
+// LOAD YOLO MODEL
 // =====================================
 
 async function startAI() {
@@ -538,35 +620,48 @@ async function startAI() {
 
   try {
 
-    setStatus("Loading AI library...");
+    if (!window.ort) {
+      throw new Error("ONNX Runtime library did not load");
+    }
 
-    const { pipeline } = await import(
-      "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2"
-    );
+    setStatus("Loading YOLOv8n model...");
 
     document.getElementById("aiStatus").textContent =
-      "Loading model...";
+      "Loading model";
 
-    depthModel = await pipeline(
-      "depth-estimation",
-      "onnx-community/depth-anything-v2-small"
+    ort.env.wasm.wasmPaths =
+      "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+
+    session = await ort.InferenceSession.create(
+      MODEL_URL,
+      {
+        executionProviders: ["wasm"],
+        graphOptimizationLevel: "all"
+      }
     );
+
+    modelInputName = session.inputNames[0];
+    modelOutputName = session.outputNames[0];
+
+    console.log("Model input:", session.inputNames);
+    console.log("Model output:", session.outputNames);
+    console.log("Input shape:", session.inputMetadata);
 
     aiStarted = true;
 
     document.getElementById("aiStatus").textContent =
-      "Running";
+      "YOLOv8n Running";
 
-    setStatus("AI Started");
+    setStatus("YOLOv8n Ready");
 
-    processAI();
+    runDetection();
 
   } catch (error) {
 
     console.error(error);
 
     document.getElementById("aiStatus").textContent =
-      "Error";
+      "Model Error";
 
     setStatus("AI Error: " + error.message);
 
@@ -575,227 +670,278 @@ async function startAI() {
 }
 
 // =====================================
-// DEPTH ANALYSIS
+// PREPROCESS IMAGE
 // =====================================
 
-function analyseDepth(depthInfo) {
+function prepareImage() {
 
-  const data = depthInfo.data;
-  const width = depthInfo.width;
-  const height = depthInfo.height;
+  aiCtx.drawImage(
+    video,
+    0,
+    0,
+    aiCanvas.width,
+    aiCanvas.height
+  );
 
-  let min = Infinity;
-  let max = -Infinity;
+  const scale = Math.min(
+    MODEL_SIZE / aiCanvas.width,
+    MODEL_SIZE / aiCanvas.height
+  );
 
-  for (let i = 0; i < data.length; i++) {
+  const resizedW = aiCanvas.width * scale;
+  const resizedH = aiCanvas.height * scale;
 
-    const value = Number(data[i]);
+  const padX = (MODEL_SIZE - resizedW) / 2;
+  const padY = (MODEL_SIZE - resizedH) / 2;
 
-    if (!Number.isFinite(value)) continue;
+  inputCtx.fillStyle = "rgb(114,114,114)";
+  inputCtx.fillRect(0, 0, MODEL_SIZE, MODEL_SIZE);
 
-    min = Math.min(min, value);
-    max = Math.max(max, value);
+  inputCtx.drawImage(
+    aiCanvas,
+    0,
+    0,
+    aiCanvas.width,
+    aiCanvas.height,
+    padX,
+    padY,
+    resizedW,
+    resizedH
+  );
 
-  }
+  const pixels = inputCtx.getImageData(
+    0,
+    0,
+    MODEL_SIZE,
+    MODEL_SIZE
+  ).data;
 
-  const range = max - min;
+  const input = new Float32Array(
+    3 * MODEL_SIZE * MODEL_SIZE
+  );
 
-  if (!Number.isFinite(range) || range < 0.001) {
-    return [];
-  }
+  const plane = MODEL_SIZE * MODEL_SIZE;
 
-  const cells = [];
+  for (let i = 0; i < plane; i++) {
 
-  for (let gy = 0; gy < GRID_H; gy++) {
+    input[i] = pixels[i * 4] / 255;
 
-    cells[gy] = [];
+    input[plane + i] =
+      pixels[i * 4 + 1] / 255;
 
-    for (let gx = 0; gx < GRID_W; gx++) {
-
-      const x1 = Math.floor(gx * width / GRID_W);
-      const x2 = Math.floor((gx+1) * width / GRID_W);
-
-      const y1 = Math.floor(gy * height / GRID_H);
-      const y2 = Math.floor((gy+1) * height / GRID_H);
-
-      let sum = 0;
-      let count = 0;
-
-      for (let y = y1; y < y2; y++) {
-
-        for (let x = x1; x < x2; x++) {
-
-          const value = Number(data[y * width + x]);
-
-          if (Number.isFinite(value)) {
-            sum += value;
-            count++;
-          }
-
-        }
-
-      }
-
-      cells[gy][gx] = count ? sum / count : 0;
-
-    }
+    input[2 * plane + i] =
+      pixels[i * 4 + 2] / 255;
 
   }
 
-  // Estimate which depth direction is closer
-
-  let topSum = 0;
-  let bottomSum = 0;
-  let topCount = 0;
-  let bottomCount = 0;
-
-  for (let y = 0; y < GRID_H; y++) {
-
-    for (let x = 3; x <= 8; x++) {
-
-      if (y < 3) {
-        topSum += cells[y][x];
-        topCount++;
-      }
-
-      if (y >= 5) {
-        bottomSum += cells[y][x];
-        bottomCount++;
-      }
-
-    }
-
-  }
-
-  const topAvg = topSum / Math.max(1, topCount);
-  const bottomAvg = bottomSum / Math.max(1, bottomCount);
-
-  const direction = bottomAvg >= topAvg ? 1 : -1;
-
-  const threshold = Math.max(8, range * 0.12);
-
-  const mask = [];
-
-  for (let y = 0; y < GRID_H; y++) {
-
-    mask[y] = [];
-
-    const row = [];
-
-    for (let x = 3; x <= 8; x++) {
-      row.push(cells[y][x]);
-    }
-
-    row.sort((a,b) => a-b);
-
-    const baseline = (row[2] + row[3]) / 2;
-
-    for (let x = 0; x < GRID_W; x++) {
-
-      if (x < 3 || x > 8) {
-        mask[y][x] = false;
-        continue;
-      }
-
-      const difference =
-        (cells[y][x] - baseline) * direction;
-
-      mask[y][x] = difference > threshold;
-
-    }
-
-  }
-
-  return findRegions(mask);
+  return {
+    input,
+    scale,
+    padX,
+    padY
+  };
 
 }
 
 // =====================================
-// FIND CONNECTED REGIONS
+// IOU FOR NON-MAXIMUM SUPPRESSION
 // =====================================
 
-function findRegions(mask) {
+function calculateIOU(a, b) {
 
-  const visited = Array.from(
-    {length: GRID_H},
-    () => Array(GRID_W).fill(false)
-  );
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
 
-  const found = [];
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
 
-  const directions = [
-    [1,0],[-1,0],[0,1],[0,-1]
-  ];
+  const intersection =
+    Math.max(0, x2-x1) * Math.max(0, y2-y1);
 
-  for (let y = 0; y < GRID_H; y++) {
+  const areaA = a.w * a.h;
+  const areaB = b.w * b.h;
 
-    for (let x = 0; x < GRID_W; x++) {
+  return intersection /
+    (areaA + areaB - intersection + 0.000001);
 
-      if (!mask[y][x] || visited[y][x]) continue;
+}
 
-      const queue = [[x,y]];
-      visited[y][x] = true;
+// =====================================
+// NON MAXIMUM SUPPRESSION
+// =====================================
 
-      const group = [];
+function applyNMS(items) {
 
-      while (queue.length) {
+  items.sort((a,b) => b.score - a.score);
 
-        const [cx,cy] = queue.pop();
+  const selected = [];
 
-        group.push([cx,cy]);
+  while (items.length > 0) {
 
-        for (const [dx,dy] of directions) {
+    const best = items.shift();
 
-          const nx = cx + dx;
-          const ny = cy + dy;
+    selected.push(best);
 
-          if (
-            nx >= 0 && nx < GRID_W &&
-            ny >= 0 && ny < GRID_H &&
-            mask[ny][nx] &&
-            !visited[ny][nx]
-          ) {
+    for (let i = items.length - 1; i >= 0; i--) {
 
-            visited[ny][nx] = true;
-            queue.push([nx,ny]);
+      if (
+        items[i].classId === best.classId &&
+        calculateIOU(items[i], best) > IOU_THRESHOLD
+      ) {
 
-          }
-
-        }
+        items.splice(i, 1);
 
       }
 
-      if (group.length < 2) continue;
-
-      const xs = group.map(p => p[0]);
-      const ys = group.map(p => p[1]);
-
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
-
-      const centerY =
-        ys.reduce((a,b) => a+b, 0) / ys.length;
-
-      let zone = "far";
-
-      if (centerY >= 5) zone = "near";
-      else if (centerY >= 3) zone = "middle";
-
-      found.push({
-        x: minX,
-        y: minY,
-        w: maxX-minX+1,
-        h: maxY-minY+1,
-        zone: zone
-      });
-
     }
+
+    if (selected.length >= 40) break;
 
   }
 
-  return found;
+  return selected;
+
+}
+
+// =====================================
+// YOLO OUTPUT DECODING
+// =====================================
+
+function decodeYOLO(output, transform) {
+
+  const data = output.data;
+  const dims = output.dims;
+
+  // Supports [1,84,N] or [1,N,84]
+
+  let channelsFirst;
+
+  if (dims.length !== 3) {
+    throw new Error("Unexpected YOLO output shape: " + dims);
+  }
+
+  channelsFirst = dims[1] === 84;
+
+  const anchors = channelsFirst ? dims[2] : dims[1];
+  const channels = 84;
+
+  if (
+    (channelsFirst && dims[1] !== 84) ||
+    (!channelsFirst && dims[2] !== 84)
+  ) {
+    throw new Error(
+      "Expected 84 YOLO output values per candidate. Check model export."
+    );
+  }
+
+  function valueAt(anchor, channel) {
+
+    if (channelsFirst) {
+      return data[channel * anchors + anchor];
+    }
+
+    return data[anchor * channels + channel];
+
+  }
+
+  const results = [];
+
+  for (let i = 0; i < anchors; i++) {
+
+    let bestScore = 0;
+    let bestClass = -1;
+
+    for (let c = 0; c < 80; c++) {
+
+      const score = valueAt(i, 4 + c);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestClass = c;
+      }
+
+    }
+
+    if (bestScore < CONFIDENCE) continue;
+
+    const cx = valueAt(i, 0);
+    const cy = valueAt(i, 1);
+    const w = valueAt(i, 2);
+    const h = valueAt(i, 3);
+
+    // Convert letterboxed coordinates back to camera coordinates
+
+    const x1 = (cx - w/2 - transform.padX) / transform.scale;
+    const y1 = (cy - h/2 - transform.padY) / transform.scale;
+
+    const x2 = (cx + w/2 - transform.padX) / transform.scale;
+    const y2 = (cy + h/2 - transform.padY) / transform.scale;
+
+    const x = Math.max(0, Math.min(320, x1));
+    const y = Math.max(0, Math.min(240, y1));
+
+    const right = Math.max(0, Math.min(320, x2));
+    const bottom = Math.max(0, Math.min(240, y2));
+
+    if (right <= x || bottom <= y) continue;
+
+    results.push({
+
+      x,
+      y,
+      w: right-x,
+      h: bottom-y,
+
+      score: bestScore,
+      classId: bestClass,
+      name: classes[bestClass]
+
+    });
+
+  }
+
+  return applyNMS(results);
+
+}
+
+// =====================================
+// LANE + ZONE ANALYSIS
+// =====================================
+
+function analyseDetections(items) {
+
+  const lane = [];
+
+  items.forEach(d => {
+
+    const centerX = d.x + d.w/2;
+    const centerY = d.y + d.h/2;
+
+    // Central driving lane
+
+    d.inLane =
+      centerX >= 80 &&
+      centerX <= 240;
+
+    // Divide image into three vertical zones
+
+    if (centerY >= 168) {
+      d.zone = "near";
+    }
+    else if (centerY >= 96) {
+      d.zone = "middle";
+    }
+    else {
+      d.zone = "far";
+    }
+
+    if (d.inLane) {
+      lane.push(d);
+    }
+
+  });
+
+  return lane;
 
 }
 
@@ -803,28 +949,28 @@ function findRegions(mask) {
 // UPDATE COUNTS
 // =====================================
 
-function updateCounts(found) {
+function updateCounts(lane) {
 
   let near = 0;
   let middle = 0;
   let far = 0;
 
-  found.forEach(region => {
+  lane.forEach(d => {
 
-    if (region.zone === "near") near++;
-    else if (region.zone === "middle") middle++;
+    if (d.zone === "near") near++;
+    else if (d.zone === "middle") middle++;
     else far++;
 
   });
-
-  const total = near + middle + far;
 
   document.getElementById("near").textContent = near;
   document.getElementById("middle").textContent = middle;
   document.getElementById("far").textContent = far;
 
+  const total = near + middle + far;
+
   document.getElementById("total").textContent =
-    "Total obstacles: " + total;
+    "Total obstacles in lane: " + total;
 
   document.getElementById("path").textContent =
     total > 0 ? "OBSTACLE DETECTED" : "CLEAR";
@@ -834,40 +980,49 @@ function updateCounts(found) {
 }
 
 // =====================================
-// AI PROCESSING LOOP
+// RUN YOLO DETECTION
 // =====================================
 
-async function processAI() {
+async function runDetection() {
 
   if (!aiStarted || !cameraStarted || aiBusy) return;
 
   aiBusy = true;
 
+  const startTime = performance.now();
+
   try {
 
-    aiCtx.drawImage(
-      video,
-      0,
-      0,
-      aiCanvas.width,
-      aiCanvas.height
+    const prepared = prepareImage();
+
+    const tensor = new ort.Tensor(
+      "float32",
+      prepared.input,
+      [1, 3, MODEL_SIZE, MODEL_SIZE]
     );
 
-    const result = await depthModel(aiCanvas);
+    const feeds = {};
 
-    const depth = result.depth;
+    feeds[modelInputName] = tensor;
 
-    if (!depth || !depth.data) {
-      throw new Error("Depth data unavailable");
-    }
+    const outputMap = await session.run(feeds);
 
-    regions = analyseDepth({
-      data: depth.data,
-      width: depth.width,
-      height: depth.height
-    });
+    const output = outputMap[modelOutputName];
 
-    const total = updateCounts(regions);
+    detections = decodeYOLO(output, prepared);
+
+    laneDetections = analyseDetections(detections);
+
+    const total = updateCounts(laneDetections);
+
+    const elapsed = Math.round(
+      performance.now() - startTime
+    );
+
+    document.getElementById("speed").textContent =
+      elapsed + " ms";
+
+    // Autonomous motor control
 
     if (currentMode === "CAM") {
 
@@ -881,20 +1036,30 @@ async function processAI() {
 
   } catch (error) {
 
-    console.error(error);
+    console.error("YOLO error:", error);
+
+    detections = [];
+    laneDetections = [];
+
+    document.getElementById("aiStatus").textContent =
+      "Inference error";
+
+    // Fail safe if inference fails in camera mode
 
     if (currentMode === "CAM") {
       await updateRobot("STOP");
     }
 
-    setStatus("AI processing error");
+    setStatus("YOLO Error: " + error.message);
 
   }
 
   aiBusy = false;
 
+  // Run next frame after current inference finishes
+
   if (aiStarted) {
-    setTimeout(processAI, 250);
+    setTimeout(runDetection, 200);
   }
 
 }
