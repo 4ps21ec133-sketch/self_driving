@@ -1520,28 +1520,25 @@ const STOP_IF_LANE_LOST = true;
 // AUTONOMOUS DECISION
 // =================================
 
-if (obstacle) {
-    setCommand("STOP", "Obstacle detected");
+// =================================
+// AUTONOMOUS STOPPING LOGIC
+// =================================
 
-} else if (STOP_IF_NEAR_BLOCKED && near < 0.72) {
-    setCommand("STOP", "Near zone blocked");
+if (obstacle || near < 0.72 || middle < 0.68) {
 
-} else if (STOP_IF_MIDDLE_BLOCKED && middle < 0.68) {
-    setCommand("STOP", "Middle zone blocked");
+    setCommand("STOP", "Obstacle in near or middle zone");
 
-} else if (STOP_IF_FAR_BLOCKED && far < 0.68) {
-    setCommand("STOP", "Far zone blocked");
+}
+else if (!lane.valid) {
 
-} else if (STOP_IF_LANE_LOST && !lane.valid) {
     setCommand("STOP", "Lane not detected");
 
-} else {
-    setCommand("FORWARD", "Path clear");
 }
+else {
 
-    lastFrameSuccess = Date.now();
+    setCommand("FORWARD", "Path clear");
 
-  }
+}
 
   catch(error) {
 
