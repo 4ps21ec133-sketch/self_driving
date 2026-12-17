@@ -1507,52 +1507,37 @@ async function processFrame() {
     // STOP HAS HIGHEST AI PRIORITY
     // =================================
 
-    if (obstacle) {
+// =================================
+// AUTONOMOUS STOP SETTINGS
+// =================================
 
-      setCommand(
-        "STOP",
-        "Obstacle detected in driving corridor"
-      );
+const STOP_IF_NEAR_BLOCKED = true;
+const STOP_IF_MIDDLE_BLOCKED = true;
+const STOP_IF_FAR_BLOCKED = false;
+const STOP_IF_LANE_LOST = true;
 
-    }
+// =================================
+// AUTONOMOUS DECISION
+// =================================
 
-    else if (near < 0.72) {
+if (obstacle) {
+    setCommand("STOP", "Obstacle detected");
 
-      setCommand(
-        "STOP",
-        "Near zone is not clear"
-      );
+} else if (STOP_IF_NEAR_BLOCKED && near < 0.72) {
+    setCommand("STOP", "Near zone blocked");
 
-    }
+} else if (STOP_IF_MIDDLE_BLOCKED && middle < 0.68) {
+    setCommand("STOP", "Middle zone blocked");
 
-    else if (middle < 0.68) {
+} else if (STOP_IF_FAR_BLOCKED && far < 0.68) {
+    setCommand("STOP", "Far zone blocked");
 
-      setCommand(
-        "STOP",
-        "Middle zone is not clear"
-      );
+} else if (STOP_IF_LANE_LOST && !lane.valid) {
+    setCommand("STOP", "Lane not detected");
 
-    }
-
-    else if (!lane.valid) {
-
-      setCommand(
-        "STOP",
-        "Lane not detected - safety stop"
-      );
-
-    }
-
-    else {
-
-      // Follow detected lane
-
-      setCommand(
-        lane.direction,
-        "Lane detected - " + lane.direction
-      );
-
-    }
+} else {
+    setCommand("FORWARD", "Path clear");
+}
 
     lastFrameSuccess = Date.now();
 
