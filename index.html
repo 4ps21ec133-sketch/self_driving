@@ -147,6 +147,7 @@ const CFG={
   Z1:3, Z2:6, Z3:10,
   STOP_MARGIN:1.0,                // objects up to Z2+margin metres still count as "middle" for STOP
   STOP_FAR:false,                 // true = far-zone obstacles also stop the robot
+  STOP_MIDDLE:false,   
   FREE_MIN_Z:[0.60,0.75,0.80],    // min walkable fraction per zone, else "unknown obstacle"
   CLEAR_FRAMES:2, MAX_AGE:800, HB:250,
   // ---- lane following ----
@@ -445,20 +446,20 @@ function analyze(dets,seg){
     const dd=isFinite(dist)?dist:CFG.Z3-0.01,hw=halfWD(dd);
     if(d.x2>W/2-hw&&d.x1<W/2+hw){
       const zb=dd<CFG.Z1?0:dd<CFG.Z2+CFG.STOP_MARGIN?1:dd<CFG.Z3?2:-1;
-      if(zb>=0){
+        if(zb>=0){
         objB[zb]++;
-        if(zb<2||CFG.STOP_FAR)d.blk=true;
-        if(dd<nearBlock)nearBlock=dd;
+        const stops=zb===0||(zb===1&&CFG.STOP_MIDDLE)||(zb===2&&CFG.STOP_FAR);
+        if(stops){d.blk=true;if(dd<nearBlock)nearBlock=dd;}
       }
     }
   }
   const blocked=[0,1,2].map(z=>objB[z]>0||(ratio[z]!==null&&ratio[z]<CFG.FREE_MIN_Z[z]));
   let decision="STOP",reason,valid=true;
-  if(ratio[0]===null||ratio[1]===null){valid=false;reason="No free-space data";}
+  if(ratio[0]===null){valid=false;reason="No free-space data";}
   else if(blocked[0])reason="Near zone blocked";
-  else if(blocked[1])reason="Middle zone blocked";
+  else if(CFG.STOP_MIDDLE&&blocked[1])reason="Middle zone blocked";
   else if(CFG.STOP_FAR&&blocked[2])reason="Far zone blocked";
-  else{decision="FORWARD";reason=blocked[2]?"Near+middle clear (far object shown only)":"Near+middle clear";}
+  else{decision="FORWARD";reason=(blocked[1]||blocked[2])?"Near clear (middle/far obstacle shown only)":"Near clear";}
   const edges=laneEdges(seg),ln=computeLane(edges);
   let steer="STOP";
   if(valid&&decision==="FORWARD"){
