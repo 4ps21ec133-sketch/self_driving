@@ -12,7 +12,8 @@ button{padding:14px 8px;border:0;border-radius:8px;background:#1685d5;color:#fff
 button:active{filter:brightness(1.3)}
 button:disabled{opacity:.45}
 #estop{grid-column:1/3;background:#d32f2f;font-size:18px;padding:18px}
-#remoteBtn{background:#586673}
+#remoteBtn,#calBtn{background:#586673}
+#calBtn{grid-column:1/3;font-size:13px}
 #view{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden}
 video,canvas{position:absolute;inset:0;width:100%;height:100%}
 .chips{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:13px}
@@ -32,6 +33,7 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
   <button id="connectBtn">CONNECT ESP32</button>
   <button id="autoBtn">AUTONOMOUS MODE</button>
   <button id="remoteBtn">REMOTE MODE</button>
+  <button id="calBtn">CALIBRATE FOV (box on floor, centred, 3 m ahead)</button>
 </div>
 <div class="card"><div id="view"><video id="video" autoplay playsinline muted></video><canvas id="ov"></canvas></div></div>
 <div class="card">
@@ -44,6 +46,8 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
     <div class="chip"><b>Mode</b><span id="sMode">REMOTE</span></div>
     <div class="chip"><b>Lane</b><span id="sLane">--</span></div>
     <div class="chip"><b>Last sent</b><span id="sSent">--</span></div>
+    <div class="chip"><b>Camera tilt</b><span id="sTilt">--</span></div>
+    <div class="chip"><b>Nearest obstacle</b><span id="sObs">--</span></div>
   </div>
 </div>
 <div class="card">
@@ -53,7 +57,7 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
     <tr><td>Middle 3–6 m</td><td id="o1">0</td><td id="f1">--</td><td id="b1">--</td></tr>
     <tr><td>Far 6–10 m</td><td id="o2">0</td><td id="f2">--</td><td id="b2">--</td></tr>
   </table>
-  <p class="small">Distances are estimated from one camera using a flat-ground assumption (camera height, tilt, FOV). Near/Middle are usable; Far is indicative only. Far never triggers STOP.</p>
+  <p class="small">Distances are estimated from one camera using a flat-ground assumption (camera height, tilt, FOV). Near/Middle stop the robot; Far is displayed only (set STOP_FAR:true to change).</p>
 </div>
 <div class="card"><div id="log"></div></div>
 
@@ -137,9 +141,12 @@ const CFG={
   SEG_URL:"https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model_quantized.onnx",
   ORT:"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/",
   YOLO_SIZE:640, SEG_W:384, SEG_H:224, CONF:0.25, IOU:0.45,
-  CAM_H:0.50, TILT_DEG:15, VFOV_DEG:45, CORRIDOR:1.29,   // CALIBRATE TILT_DEG and VFOV_DEG
+  CAM_H:0.50, TILT_DEG:15, VFOV_DEG:45, CORRIDOR:1.29,
+  AUTO_TILT:true,                 // read camera tilt from the phone's motion sensor
   DETECT_W:1.70,                  // wider "must be clear" strip than the drawn 1.29 m corridor
   Z1:3, Z2:6, Z3:10,
+  STOP_MARGIN:1.0,                // objects up to Z2+margin metres still count as "middle" for STOP
+  STOP_FAR:false,                 // true = far-zone obstacles also stop the robot
   FREE_MIN_Z:[0.60,0.75,0.80],    // min walkable fraction per zone, else "unknown obstacle"
   CLEAR_FRAMES:2, MAX_AGE:800, HB:250,
   // ---- lane following ----
@@ -151,6 +158,7 @@ const CFG={
   STEER_INVERT:false,             // set true if LEFT/RIGHT turn the wrong way
   LANE_LOST_STOP:true             // stop when no lane is found
 };
+try{const v=parseFloat(localStorage.getItem("vfov"));if(v>=25&&v<=80)CFG.VFOV_DEG=v;}catch(e){}
 // ADE20K ids treated as drivable: floor, road, grass, sidewalk, earth, rug, field, sand, path, runway, dirt track
 const WALK=[3,6,9,11,13,28,29,46,52,54,91];
 const COCO=["person","bicycle","car","motorcycle","airplane","bus","train","truck","boat","traffic light","fire hydrant","stop sign","parking meter","bench","bird","cat","dog","horse","sheep","cow","elephant","bear","zebra","giraffe","backpack","umbrella","handbag","tie","suitcase","frisbee","skis","snowboard","sports ball","kite","baseball bat","baseball glove","skateboard","surfboard","tennis racket","bottle","wine glass","cup","fork","knife","spoon","bowl","banana","apple","sandwich","orange","broccoli","carrot","hot dog","pizza","donut","cake","chair","couch","potted plant","bed","dining table","toilet","tv","laptop","mouse","remote","keyboard","cell phone","microwave","oven","toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear","hair drier","toothbrush"];
@@ -159,7 +167,7 @@ const COCO=["person","bicycle","car","motorcycle","airplane","bus","train","truc
 let worker=null,rpc=new Map(),rid=0;
 let stream=null,track=null;
 let camOK=false,aiOK=false,starting=false,lastVF=0,lastT=-1;
-let W=640,H=360,G=null,MAP=null,wakeLock=null;
+let W=640,H=360,G=null,MAP=null,wakeLock=null,tiltEst=null;
 let mode="REMOTE";                 // REMOTE | AUTO | ESTOP
 let chr=null,bleDev=null,q=[],writing=false,lastCmd=null,lastWrite=0,lastSent="--",lastEstop=0;
 let last=null,clearStreak=0,fps=0,logLines=[];
@@ -172,6 +180,20 @@ function setT(id,txt,cls){const e=$(id);if(e.textContent!==txt)e.textContent=txt
 window.addEventListener("error",e=>log("JS ERROR: "+e.message));
 window.addEventListener("unhandledrejection",e=>log("ERROR: "+(e.reason&&e.reason.message||e.reason)));
 log("Script loaded");
+
+// camera tilt from the phone's accelerometer (back camera axis = -z of the device)
+window.addEventListener("devicemotion",e=>{
+  const a=e.accelerationIncludingGravity;if(!a||a.x==null||a.z==null)return;
+  const n=Math.hypot(a.x,a.y,a.z);if(!(n>5))return;
+  const t=Math.asin(Math.max(-1,Math.min(1,a.z/n)))*180/Math.PI;
+  tiltEst=tiltEst===null?t:tiltEst*0.9+t*0.1;
+});
+function sensorTiltOK(){return CFG.AUTO_TILT&&tiltEst!==null&&tiltEst>=-10&&tiltEst<=70;}
+function applyTilt(){
+  if(!G||!sensorTiltOK())return;
+  const t=tiltEst*Math.PI/180;
+  if(Math.abs(t-G.tilt)>0.0087){G.tilt=t;MAP=null;}
+}
 
 // ---------- geometry (flat-ground pinhole model) ----------
 function geo(w,h){return{w,h,fy:(h/2)/Math.tan(CFG.VFOV_DEG*Math.PI/360),tilt:CFG.TILT_DEG*Math.PI/180};}
@@ -324,6 +346,24 @@ async function startCamera(){
   finally{starting=false;$("startBtn").disabled=false;}
 }
 
+// ---------- FOV calibration: one object on the floor, centred, 3 m from the camera ----------
+function calibrate(){
+  if(!G||!last||!last.dets||!last.dets.length){log("Calibrate: no object detected. Put a box on the floor 3 m ahead, centred, wait for AI, tap again");return;}
+  let best=null,ba=0;
+  for(const d of last.dets){
+    const cx=(d.x1+d.x2)/2;if(Math.abs(cx-W/2)>W*0.25)continue;
+    const a=(d.x2-d.x1)*(d.y2-d.y1);if(a>ba){ba=a;best=d;}
+  }
+  if(!best){log("Calibrate: no object near the image centre");return;}
+  const alpha=Math.atan(CFG.CAM_H/3),den=Math.tan(alpha-G.tilt),num=best.y2-H/2;
+  if(Math.abs(den)<0.01||num/den<=0){log("Calibrate failed: box bottom edge does not fit 3 m with this tilt");return;}
+  const fy=num/den,v=2*Math.atan((H/2)/fy)*180/Math.PI;
+  if(!(v>=25&&v<=80)){log("Calibrate failed: result "+v.toFixed(1)+" deg is out of range");return;}
+  CFG.VFOV_DEG=v;try{localStorage.setItem("vfov",String(v));}catch(e){}
+  const t=G.tilt;G=geo(W,H);G.tilt=t;MAP=null;
+  log("Calibrated: vertical FOV "+v.toFixed(1)+" deg (saved)");
+}
+
 // ---------- lane detection ----------
 function laneEdges(seg){
   const L=[],R=[],cx=seg.w>>1,y0=Math.floor(rowAtDist(CFG.Z3)/H*seg.h);
@@ -393,21 +433,31 @@ function computeLane(edges){
 
 // ---------- decision ----------
 function analyze(dets,seg){
+  applyTilt();
   if(!MAP||MAP.W!==W||MAP.H!==H||MAP.mw!==seg.w||MAP.mh!==seg.h)MAP=buildMap(seg.w,seg.h);
   const fc=[0,0,0];
   for(let i=0;i<seg.free.length;i++){const z=MAP.zone[i];if(z>=0&&seg.free[i])fc[z]++;}
   const ratio=fc.map((f,z)=>MAP.tot[z]>=8?f/MAP.tot[z]:null);
-  const objN=[0,0,0],objB=[0,0,0];
+  const objN=[0,0,0],objB=[0,0,0];let nearBlock=Infinity;
   for(const d of dets){
-    const dist=distAtRow(Math.min(d.y2,H)),z=zoneOf(dist);d.blk=false;if(z<0)continue;
-    objN[z]++;const hw=halfWD(dist);
-    if(d.x2>W/2-hw&&d.x1<W/2+hw){objB[z]++;d.blk=true;}
+    const dist=distAtRow(Math.min(d.y2,H));d.dist=dist;d.blk=false;
+    const z=zoneOf(dist);if(z>=0)objN[z]++;
+    const dd=isFinite(dist)?dist:CFG.Z3-0.01,hw=halfWD(dd);
+    if(d.x2>W/2-hw&&d.x1<W/2+hw){
+      const zb=dd<CFG.Z1?0:dd<CFG.Z2+CFG.STOP_MARGIN?1:dd<CFG.Z3?2:-1;
+      if(zb>=0){
+        objB[zb]++;
+        if(zb<2||CFG.STOP_FAR)d.blk=true;
+        if(dd<nearBlock)nearBlock=dd;
+      }
+    }
   }
   const blocked=[0,1,2].map(z=>objB[z]>0||(ratio[z]!==null&&ratio[z]<CFG.FREE_MIN_Z[z]));
   let decision="STOP",reason,valid=true;
   if(ratio[0]===null||ratio[1]===null){valid=false;reason="No free-space data";}
   else if(blocked[0])reason="Near zone blocked";
   else if(blocked[1])reason="Middle zone blocked";
+  else if(CFG.STOP_FAR&&blocked[2])reason="Far zone blocked";
   else{decision="FORWARD";reason=blocked[2]?"Near+middle clear (far object shown only)":"Near+middle clear";}
   const edges=laneEdges(seg),ln=computeLane(edges);
   let steer="STOP";
@@ -419,7 +469,7 @@ function analyze(dets,seg){
     }else if(CFG.LANE_LOST_STOP){reason="Lane lost - stopped";}
     else steer="FORWARD";
   }
-  return{valid,decision,reason,ratio,objN,blocked,dets,seg,lane:edges,ln,steer,t:Date.now()};
+  return{valid,decision,reason,ratio,objN,blocked,dets,seg,lane:edges,ln,steer,nearBlock,t:Date.now()};
 }
 
 // ---------- drawing / UI ----------
@@ -454,7 +504,8 @@ function draw(r){
   ctx.lineWidth=2;
   for(const d of r.dets){
     ctx.strokeStyle=d.blk?"#ff1744":"#00d9ff";ctx.strokeRect(d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
-    ctx.fillStyle=ctx.strokeStyle;ctx.fillText(d.name+" "+Math.round(d.score*100)+"%",d.x1,Math.max(14,d.y1-4));
+    ctx.fillStyle=ctx.strokeStyle;
+    ctx.fillText(d.name+" "+Math.round(d.score*100)+"% "+(isFinite(d.dist)?d.dist.toFixed(1)+"m":""),d.x1,Math.max(14,d.y1-4));
   }
 }
 function ui(){
@@ -466,7 +517,9 @@ function ui(){
   setT("sBle",chr?"Connected":"Disconnected",chr?"ok":"bad");
   setT("sMode",mode==="AUTO"?"AUTONOMOUS":mode==="ESTOP"?"E-STOP":"REMOTE",mode==="AUTO"?"ok":mode==="ESTOP"?"bad":"warn");
   setT("sSent",lastSent);
+  if(G)setT("sTilt",(G.tilt*180/Math.PI).toFixed(1)+"\u00b0 "+(sensorTiltOK()?"(sensor)":"(config)"));
   if(last){
+    setT("sObs",last.nearBlock!==undefined&&isFinite(last.nearBlock)?last.nearBlock.toFixed(1)+" m":"none");
     setT("sLane",last.ln&&last.ln.valid?last.ln.src+" "+Math.round(last.ln.off*100)+"cm":"LOST",last.ln&&last.ln.valid?"ok":"bad");
     for(let z=0;z<3;z++){
       setT("o"+z,String(last.objN[z]));
@@ -526,6 +579,7 @@ bind("startBtn","START CAMERA",startCamera);
 bind("connectBtn","CONNECT ESP32",connectBLE);
 bind("autoBtn","AUTONOMOUS MODE",goAuto);
 bind("remoteBtn","REMOTE MODE",goRemote);
+bind("calBtn","CALIBRATE FOV",calibrate);
 $("estop").addEventListener("pointerdown",emergencyStop);
 $("estop").addEventListener("click",emergencyStop);
 loop();
