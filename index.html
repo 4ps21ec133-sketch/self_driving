@@ -1,200 +1,390 @@
-
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI Robot Dashboard</title>
-
 <style>
-body {
-    margin: 0;
-    padding: 15px;
-    background: #101820;
-    color: white;
-    font-family: Arial, sans-serif;
-    text-align: center;
-}
-
-h2 {
-    color: #00e5ff;
-}
-
-video {
-    width: 100%;
-    max-width: 500px;
-    background: black;
-    border: 2px solid #00e5ff;
-    border-radius: 10px;
-}
-
-button {
-    padding: 13px 18px;
-    margin: 6px;
-    border: none;
-    border-radius: 8px;
-    font-size: 15px;
-    font-weight: bold;
-    cursor: pointer;
-}
-
-.start { background: #00c853; }
-.connect { background: #2196f3; color: white; }
-.auto { background: #ff9800; }
-.remote { background: #9c27b0; color: white; }
-.stop { background: #f44336; color: white; }
-
-.panel {
-    background: #1e2b36;
-    padding: 15px;
-    margin: 12px auto;
-    max-width: 500px;
-    border-radius: 10px;
-}
-
-.status {
-    color: #00e5ff;
-    font-weight: bold;
-}
-</style>
-</head>
-
+*{box-sizing:border-box}
+body{margin:0;padding:10px;background:#0f1720;color:#e8eef4;font-family:system-ui,Arial,sans-serif}
+h1{font-size:18px;margin:4px 0 10px;text-align:center}
+.card{background:#1b2733;border-radius:10px;padding:10px;margin:8px 0}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+button{padding:14px 8px;border:0;border-radius:8px;background:#1685d5;color:#fff;font-weight:700;font-size:14px}
+button:disabled{opacity:.45}
+#estop{grid-column:1/3;background:#d32f2f;font-size:18px;padding:18px}
+#remoteBtn{background:#586673}
+#view{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden}
+video,canvas{position:absolute;inset:0;width:100%;height:100%}
+.chips{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:13px}
+.chip b{display:block;font-size:11px;color:#9fb0c0;font-weight:400}
+.ok{color:#00e676}.warn{color:#ffc107}.bad{color:#ff5252}
+#cmd{font-size:28px;font-weight:800;text-align:center}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
+#log{font:11px monospace;max-height:150px;overflow:auto;white-space:pre-wrap;color:#b8c7d6}
+.small{font-size:12px;color:#9fb0c0}
+</style></head>
 <body>
-
-<h2>AI ROBOT DASHBOARD</h2>
-
-<div class="panel">
-    <video id="camera" autoplay playsinline muted></video>
-    <br>
-    <button class="start" onclick="startCamera()">START CAMERA</button>
+<h1>AI AUTONOMOUS ROBOT</h1>
+<div class="card btns">
+  <button id="estop">EMERGENCY STOP</button>
+  <button id="startBtn">START CAMERA</button>
+  <button id="connectBtn">CONNECT ESP32</button>
+  <button id="autoBtn">AUTONOMOUS MODE</button>
+  <button id="remoteBtn">REMOTE MODE</button>
 </div>
-
-<div class="panel">
-    <button class="connect" onclick="connectBLE()">CONNECT ESP32</button>
-    <button class="auto" onclick="startAuto()">AUTONOMOUS</button>
-    <button class="remote" onclick="remoteMode()">REMOTE MODE</button>
-    <button class="stop" onclick="stopRobot()">STOP</button>
+<div class="card"><div id="view"><video id="video" autoplay playsinline muted></video><canvas id="ov"></canvas></div></div>
+<div class="card">
+  <div id="cmd">STOP</div>
+  <div id="reason" class="small" style="text-align:center">Idle</div>
+  <div class="chips" style="margin-top:8px">
+    <div class="chip"><b>Camera</b><span id="sCam">Off</span></div>
+    <div class="chip"><b>AI</b><span id="sAI">Not loaded</span></div>
+    <div class="chip"><b>BLE</b><span id="sBle">Disconnected</span></div>
+    <div class="chip"><b>Mode</b><span id="sMode">REMOTE</span></div>
+    <div class="chip"><b>Lane</b><span id="sLane">--</span></div>
+    <div class="chip"><b>Last sent</b><span id="sSent">--</span></div>
+  </div>
 </div>
-
-<div class="panel">
-    <p>BLE Status: <span class="status" id="bleStatus">Disconnected</span></p>
-    <p>Camera Status: <span class="status" id="cameraStatus">OFF</span></p>
-    <p>Mode: <span class="status" id="mode">REMOTE</span></p>
-    <p>Robot Command: <span class="status" id="command">STOP</span></p>
+<div class="card">
+  <table>
+    <tr><th>Zone</th><th>Objects</th><th>Free</th><th>State</th></tr>
+    <tr><td>Near 0–3 m</td><td id="o0">0</td><td id="f0">--</td><td id="b0">--</td></tr>
+    <tr><td>Middle 3–6 m</td><td id="o1">0</td><td id="f1">--</td><td id="b1">--</td></tr>
+    <tr><td>Far 6–10 m</td><td id="o2">0</td><td id="f2">--</td><td id="b2">--</td></tr>
+  </table>
+  <p class="small">Distances are estimated from one camera using a flat-ground assumption (camera height, tilt, FOV). Near/Middle are usable; Far is indicative only. Far never triggers STOP.</p>
 </div>
+<div class="card"><div id="log"></div></div>
 
 <script>
-const SERVICE_UUID =
-"6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+"use strict";
+const $=id=>document.getElementById(id);
+const CFG={
+  SERVICE:"6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+  CHAR:"6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+  YOLO_URL:"https://raw.githubusercontent.com/4ps21ec133-sketch/self_driving/main/yolov8n.onnx",
+  SEG_URL:"https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model_quantized.onnx",
+  ORT:"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/",
+  YOLO_SIZE:640, SEG_W:320, SEG_H:192, CONF:0.35, IOU:0.45,
+  CAM_H:0.50, TILT_DEG:15, VFOV_DEG:45, CORRIDOR:1.29,   // CALIBRATE TILT_DEG and VFOV_DEG
+  Z1:3, Z2:6, Z3:10,
+  FREE_MIN:0.60,      // min walkable fraction in a zone, else "unknown obstacle"
+  CLEAR_FRAMES:2, MAX_AGE:800, HB:250
+};
+// ADE20K ids treated as drivable: floor, road, grass, sidewalk, earth, rug, field, sand, path, runway, dirt track
+const WALK=new Set([3,6,9,11,13,28,29,46,52,54,91]);
+const COCO=["person","bicycle","car","motorcycle","airplane","bus","train","truck","boat","traffic light","fire hydrant","stop sign","parking meter","bench","bird","cat","dog","horse","sheep","cow","elephant","bear","zebra","giraffe","backpack","umbrella","handbag","tie","suitcase","frisbee","skis","snowboard","sports ball","kite","baseball bat","baseball glove","skateboard","surfboard","tennis racket","bottle","wine glass","cup","fork","knife","spoon","bowl","banana","apple","sandwich","orange","broccoli","carrot","hot dog","pizza","donut","cake","chair","couch","potted plant","bed","dining table","toilet","tv","laptop","mouse","remote","keyboard","cell phone","microwave","oven","toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear","hair drier","toothbrush"];
 
-const CHARACTERISTIC_UUID =
-"6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+// ---------- state ----------
+let ort=null,yoloS=null,segS=null,stream=null,track=null;
+let camOK=false,aiOK=false,starting=false,lastVF=0,lastT=-1;
+let W=640,H=360,G=null,MAP=null,wakeLock=null;
+let mode="REMOTE";                 // REMOTE | AUTO | ESTOP
+let chr=null,bleDev=null,q=[],writing=false,lastCmd=null,lastWrite=0,lastSent="--";
+let last=null,clearStreak=0,fps=0,logLines=[];
+const frame=document.createElement("canvas"),fctx=frame.getContext("2d",{willReadFrequently:true});
+const ycv=document.createElement("canvas"),yctx=ycv.getContext("2d",{willReadFrequently:true});
+const scv=document.createElement("canvas"),sctx=scv.getContext("2d",{willReadFrequently:true});
+const mcv=document.createElement("canvas"),mctx=mcv.getContext("2d");
+const ov=$("ov"),ctx=ov.getContext("2d"),video=$("video");
+let yIn=null;
 
-let device;
-let characteristic;
-let cameraStream;
+function log(m){const t=new Date().toLocaleTimeString();logLines.push(t+" "+m);if(logLines.length>40)logLines.shift();$("log").textContent=logLines.join("\n");$("log").scrollTop=1e6;}
+function setT(id,txt,cls){const e=$(id);if(e.textContent!==txt)e.textContent=txt;e.className=cls||"";}
+window.addEventListener("error",e=>log("JS ERROR: "+e.message));
+window.addEventListener("unhandledrejection",e=>log("ERROR: "+(e.reason&&e.reason.message||e.reason)));
 
-let autonomous = false;
-let lastCommand = "";
+// ---------- geometry (flat-ground pinhole model) ----------
+function geo(w,h){return{w,h,fy:(h/2)/Math.tan(CFG.VFOV_DEG*Math.PI/360),tilt:CFG.TILT_DEG*Math.PI/180};}
+function distAtRow(y){const a=G.tilt+Math.atan((y-G.h/2)/G.fy);return a>0.01?CFG.CAM_H/Math.tan(a):Infinity;}
+function rowAtDist(d){const y=G.h/2+G.fy*Math.tan(Math.atan(CFG.CAM_H/d)-G.tilt);return Math.max(0,Math.min(G.h,y));}
+function halfW(d){return G.fy*(CFG.CORRIDOR/2)/d;}
+function zoneOf(d){return d<CFG.Z1?0:d<CFG.Z2?1:d<CFG.Z3?2:-1;}
+function buildMap(mw,mh){
+  const zone=new Int8Array(mw*mh).fill(-1),tot=[0,0,0];
+  for(let y=0;y<mh;y++){
+    const py=(y+.5)/mh*H,d=distAtRow(py),z=zoneOf(d);if(z<0)continue;
+    const hw=halfW(d);
+    for(let x=0;x<mw;x++){const px=(x+.5)/mw*W;if(Math.abs(px-W/2)<=hw){zone[y*mw+x]=z;tot[z]++;}}
+  }
+  return{zone,tot,mw,mh,W,H};
+}
 
-async function startCamera() {
-    try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-            video: {
-                facingMode: "environment"
-            },
-            audio: false
-        });
-
-        document.getElementById("camera").srcObject = cameraStream;
-
-        document.getElementById("cameraStatus").innerText = "ON";
-
-    } catch (error) {
-        alert("Camera error: " + error.message);
+// ---------- BLE ----------
+async function connectBLE(){
+  try{
+    if(!window.isSecureContext||!navigator.bluetooth)throw new Error("Web Bluetooth needs HTTPS + Android Chrome");
+    setT("sBle","Searching...","warn");
+    const dev=await navigator.bluetooth.requestDevice({
+      filters:[{namePrefix:"AI_ROBOT"},{services:[CFG.SERVICE]}],optionalServices:[CFG.SERVICE]});
+    bleDev=dev;
+    dev.addEventListener("gattserverdisconnected",()=>{chr=null;q=[];if(mode!=="REMOTE")mode="REMOTE";lastCmd=null;log("BLE disconnected - ESP32 stops by itself");});
+    const srv=await dev.gatt.connect();
+    const svc=await srv.getPrimaryService(CFG.SERVICE);
+    chr=await svc.getCharacteristic(CFG.CHAR);
+    mode="REMOTE";lastCmd=null;q=[];
+    log("BLE connected: "+dev.name);
+    enqueue("REMOTE");
+  }catch(e){chr=null;log("BLE failed: "+e.message);}
+}
+function enqueue(c){
+  if(!chr)return;
+  if(c!=="CAM"&&c!=="REMOTE")q=q.filter(x=>x==="CAM"||x==="REMOTE");  // keep only latest motion command
+  q.push(c);pump();
+}
+async function pump(){
+  if(writing)return;writing=true;
+  try{
+    while(q.length&&chr){
+      const c=q.shift();
+      const bytes=new TextEncoder().encode(c);
+      await (chr.writeValueWithResponse?chr.writeValueWithResponse(bytes):chr.writeValue(bytes));
+      lastSent=c;lastWrite=Date.now();
     }
+  }catch(e){log("BLE write failed: "+e.message);chr=null;q=[];mode="REMOTE";lastCmd=null;}
+  finally{writing=false;}
 }
 
-async function connectBLE() {
-    try {
-        device = await navigator.bluetooth.requestDevice({
-            filters: [{ name: "AI_ROBOT" }],
-            optionalServices: [SERVICE_UUID]
-        });
+// ---------- modes ----------
+function emergencyStop(){
+  mode="ESTOP";clearStreak=0;q=[];lastCmd="STOP";
+  enqueue("CAM");enqueue("STOP");log("EMERGENCY STOP");
+}
+function goAuto(){
+  if(!chr){log("Connect ESP32 first");return;}
+  if(!camOK||!aiOK){log("Start camera and wait for AI first");return;}
+  mode="AUTO";clearStreak=0;q=[];lastCmd="STOP";
+  enqueue("CAM");enqueue("STOP");log("AUTONOMOUS mode");
+}
+function goRemote(){
+  mode="REMOTE";clearStreak=0;q=[];lastCmd=null;
+  if(chr)enqueue("REMOTE");log("REMOTE mode (physical remote)");
+}
+function desired(){
+  if(mode==="ESTOP")return"STOP";
+  if(mode!=="AUTO")return null;
+  const r=last;
+  if(!r||!r.valid||Date.now()-r.t>CFG.MAX_AGE||!cameraHealthy())return"STOP";
+  return(r.decision==="FORWARD"&&clearStreak>=CFG.CLEAR_FRAMES)?"FORWARD":"STOP";
+}
 
-        const server = await device.gatt.connect();
-
-        const service = await server.getPrimaryService(SERVICE_UUID);
-
-        characteristic =
-            await service.getCharacteristic(CHARACTERISTIC_UUID);
-
-        document.getElementById("bleStatus").innerText = "Connected";
-
-        device.addEventListener("gattserverdisconnected", () => {
-            characteristic = null;
-            autonomous = false;
-            document.getElementById("bleStatus").innerText = "Disconnected";
-            document.getElementById("mode").innerText = "REMOTE";
-            document.getElementById("command").innerText = "STOP";
-        });
-
-    } catch (error) {
-        alert("BLE connection error: " + error.message);
+// ---------- camera ----------
+function cameraHealthy(){
+  return camOK&&track&&track.readyState==="live"&&!track.muted&&Date.now()-lastVF<1500;
+}
+function watchFrames(){
+  lastVF=Date.now();
+  if(video.requestVideoFrameCallback){
+    const cb=()=>{lastVF=Date.now();video.requestVideoFrameCallback(cb);};
+    video.requestVideoFrameCallback(cb);
+  }else setInterval(()=>{if(video.currentTime!==lastT){lastT=video.currentTime;lastVF=Date.now();}},200);
+}
+async function loadModels(){
+  setT("sAI","Loading runtime...","warn");
+  ort=await import(CFG.ORT+"ort.min.mjs");
+  ort.env.wasm.wasmPaths=CFG.ORT;ort.env.wasm.numThreads=1;
+  setT("sAI","Loading YOLO...","warn");
+  yoloS=await ort.InferenceSession.create(CFG.YOLO_URL,{executionProviders:["wasm"]});
+  setT("sAI","Loading segmentation...","warn");
+  segS=await ort.InferenceSession.create(CFG.SEG_URL,{executionProviders:["wasm"]});
+  aiOK=true;log("Models loaded");
+}
+async function startCamera(){
+  if(starting||(camOK&&aiOK))return;starting=true;$("startBtn").disabled=true;
+  try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error("Camera needs HTTPS");
+    if(!stream){
+      stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:640},height:{ideal:360}}});
+      video.srcObject=stream;await video.play();
+      track=stream.getVideoTracks()[0];
+      track.onended=()=>{camOK=false;log("Camera track ended");};
+      track.onmute=()=>log("Camera track muted");
+      const vw=video.videoWidth,vh=video.videoHeight;
+      if(!vw||!vh)throw new Error("Camera gave no video size");
+      W=640;H=Math.round(640*vh/vw/2)*2;
+      frame.width=ov.width=W;frame.height=ov.height=H;
+      $("view").style.aspectRatio=W+"/"+H;
+      G=geo(W,H);MAP=null;watchFrames();
     }
+    camOK=true;log("Camera "+W+"x"+H);
+    try{wakeLock=await navigator.wakeLock.request("screen");}catch(e){log("Wake lock unavailable");}
+    if(!aiOK)await loadModels();
+  }catch(e){log("Start failed: "+e.message);setT("sAI","Failed","bad");}
+  finally{starting=false;$("startBtn").disabled=false;}
 }
 
-async function sendCommand(cmd) {
-    if (!characteristic) {
-        alert("Connect ESP32 first");
-        return;
+// ---------- AI ----------
+function iou(a,b){
+  const w=Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1)),h=Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
+  const i=w*h;return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-6);
+}
+async function runYolo(){
+  const S=CFG.YOLO_SIZE,sc=Math.min(S/W,S/H),nw=Math.round(W*sc),nh=Math.round(H*sc);
+  const px=Math.floor((S-nw)/2),py=Math.floor((S-nh)/2);
+  if(ycv.width!==S){ycv.width=ycv.height=S;yIn=new Float32Array(3*S*S);}
+  yctx.fillStyle="rgb(114,114,114)";yctx.fillRect(0,0,S,S);yctx.drawImage(frame,px,py,nw,nh);
+  const d=yctx.getImageData(0,0,S,S).data,n=S*S;
+  for(let i=0;i<n;i++){yIn[i]=d[4*i]/255;yIn[n+i]=d[4*i+1]/255;yIn[2*n+i]=d[4*i+2]/255;}
+  const out=await yoloS.run({[yoloS.inputNames[0]]:new ort.Tensor("float32",yIn,[1,3,S,S])});
+  const t=out[yoloS.outputNames[0]],dm=t.dims,v=t.data;
+  if(dm.length!==3)throw new Error("Bad YOLO output shape");
+  const tr=dm[1]===84,cnt=tr?dm[2]:dm[1];
+  if(!tr&&dm[2]!==84)throw new Error("Unexpected YOLO output "+dm.join("x"));
+  const val=(a,f)=>tr?v[f*cnt+a]:v[a*84+f];
+  const c=[];
+  for(let i=0;i<cnt;i++){
+    let bs=0,bc=0;
+    for(let k=0;k<80;k++){const s=val(i,k+4);if(s>bs){bs=s;bc=k;}}
+    if(!(bs>=CFG.CONF))continue;
+    const cx=val(i,0),cy=val(i,1),w=val(i,2),h=val(i,3);
+    const x1=Math.max(0,(cx-w/2-px)/sc),y1=Math.max(0,(cy-h/2-py)/sc),x2=Math.min(W,(cx+w/2-px)/sc),y2=Math.min(H,(cy+h/2-py)/sc);
+    if(x2>x1&&y2>y1)c.push({x1,y1,x2,y2,score:bs,name:COCO[bc]});
+  }
+  c.sort((a,b)=>b.score-a.score);
+  const kept=[];
+  for(const d of c){if(kept.every(k=>iou(d,k)<CFG.IOU))kept.push(d);if(kept.length>=30)break;}
+  return kept;
+}
+async function runSeg(){
+  const SW=CFG.SEG_W,SH=CFG.SEG_H,n=SW*SH;
+  if(scv.width!==SW){scv.width=SW;scv.height=SH;}
+  sctx.drawImage(frame,0,0,SW,SH);
+  const p=sctx.getImageData(0,0,SW,SH).data,a=new Float32Array(3*n);
+  for(let i=0;i<n;i++){a[i]=(p[4*i]/255-.485)/.229;a[n+i]=(p[4*i+1]/255-.456)/.224;a[2*n+i]=(p[4*i+2]/255-.406)/.225;}
+  const out=await segS.run({[segS.inputNames[0]]:new ort.Tensor("float32",a,[1,3,SH,SW])});
+  const t=out[segS.outputNames[0]],dm=t.dims;
+  if(dm.length!==4||dm[1]!==150)throw new Error("Unexpected segmentation output "+dm.join("x"));
+  const C=dm[1],h=dm[2],w=dm[3],hw=h*w,d=t.data,free=new Uint8Array(hw);
+  for(let i=0;i<hw;i++){let b=-1e30,bi=0;for(let c=0;c<C;c++){const x=d[c*hw+i];if(x>b){b=x;bi=c;}}free[i]=WALK.has(bi)?1:0;}
+  return{free,w,h};
+}
+function laneEdges(seg){
+  const L=[],R=[],cx=seg.w>>1,y0=Math.floor(rowAtDist(CFG.Z3)/H*seg.h);
+  let both=0,offSum=0,offN=0,hasL=0,hasR=0;
+  for(let y=seg.h-1;y>=y0;y-=2){
+    const row=y*seg.w;if(!seg.free[row+cx])continue;
+    let l=cx,r=cx;while(l>0&&seg.free[row+l-1])l--;while(r<seg.w-1&&seg.free[row+r+1])r++;
+    const py=(y+.5)/seg.h*H,lx=l/seg.w*W,rx=(r+1)/seg.w*W,hl=l>0,hr=r<seg.w-1;
+    L.push({x:lx,y:py,hit:hl});R.push({x:rx,y:py,hit:hr});
+    if(hl)hasL++;if(hr)hasR++;
+    if(hl&&hr){both++;offSum+=(lx+rx)/2-W/2;offN++;}
+  }
+  const st=both>=3?"BOTH EDGES":hasL>=3?"LEFT EDGE":hasR>=3?"RIGHT EDGE":"NONE";
+  return{L,R,status:st,off:offN?Math.round(offSum/offN):null};
+}
+function analyze(dets,seg){
+  if(!MAP||MAP.W!==W||MAP.H!==H||MAP.mw!==seg.w||MAP.mh!==seg.h)MAP=buildMap(seg.w,seg.h);
+  const fc=[0,0,0];
+  for(let i=0;i<seg.free.length;i++){const z=MAP.zone[i];if(z>=0&&seg.free[i])fc[z]++;}
+  const ratio=fc.map((f,z)=>MAP.tot[z]>=8?f/MAP.tot[z]:null);
+  const objN=[0,0,0],objB=[0,0,0];
+  for(const d of dets){
+    const dist=distAtRow(Math.min(d.y2,H)),z=zoneOf(dist);d.blk=false;if(z<0)continue;
+    objN[z]++;const hw=halfW(dist);
+    if(d.x2>W/2-hw&&d.x1<W/2+hw){objB[z]++;d.blk=true;}
+  }
+  const blocked=[0,1,2].map(z=>objB[z]>0||(ratio[z]!==null&&ratio[z]<CFG.FREE_MIN));
+  let decision="STOP",reason,valid=true;
+  if(ratio[0]===null||ratio[1]===null){valid=false;reason="No free-space data";}
+  else if(blocked[0])reason="Near zone blocked";
+  else if(blocked[1])reason="Middle zone blocked";
+  else{decision="FORWARD";reason=blocked[2]?"Near+middle clear (far object shown only)":"Near+middle clear";}
+  return{valid,decision,reason,ratio,objN,blocked,dets,seg,lane:laneEdges(seg),t:Date.now()};
+}
+
+// ---------- drawing / UI ----------
+function draw(r){
+  ctx.clearRect(0,0,W,H);
+  const s=r.seg,img=mctx.createImageData(s.w,s.h);
+  if(mcv.width!==s.w){mcv.width=s.w;mcv.height=s.h;}
+  for(let i=0;i<s.free.length;i++){const f=s.free[i];img.data[4*i]=f?0:255;img.data[4*i+1]=f?255:0;img.data[4*i+2]=0;img.data[4*i+3]=f?35:30;}
+  mctx.putImageData(img,0,0);ctx.drawImage(mcv,0,0,W,H);
+  const bounds=[0,CFG.Z1,CFG.Z2,CFG.Z3],dB=Math.max(0.01,distAtRow(H));
+  ctx.font="bold "+Math.round(W/45)+"px Arial";
+  for(let z=0;z<3;z++){
+    const lo=Math.max(bounds[z],dB),hi=bounds[z+1];
+    const yl=rowAtDist(lo),yh=rowAtDist(hi),wl=halfW(lo),wh=halfW(hi);
+    ctx.beginPath();ctx.moveTo(W/2-wl,yl);ctx.lineTo(W/2+wl,yl);ctx.lineTo(W/2+wh,yh);ctx.lineTo(W/2-wh,yh);ctx.closePath();
+    ctx.fillStyle=r.blocked[z]?"rgba(255,60,60,.28)":"rgba(0,230,118,.14)";ctx.fill();
+    ctx.strokeStyle="#fff";ctx.lineWidth=1;ctx.stroke();
+    ctx.fillStyle="#fff";ctx.fillText(["0-3m","3-6m","6-10m"][z],W/2-wh+4,yh+Math.round(W/40));
+  }
+  ctx.lineWidth=3;
+  for(const [E,c] of [[r.lane.L,"#00e5ff"],[r.lane.R,"#ff9100"]]){
+    ctx.strokeStyle=c;ctx.beginPath();let st=false;
+    for(const p of E){if(!p.hit){st=false;continue;}if(!st){ctx.moveTo(p.x,p.y);st=true;}else ctx.lineTo(p.x,p.y);}
+    ctx.stroke();
+  }
+  ctx.lineWidth=2;
+  for(const d of r.dets){
+    ctx.strokeStyle=d.blk?"#ff1744":"#00d9ff";ctx.strokeRect(d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
+    ctx.fillStyle=ctx.strokeStyle;ctx.fillText(d.name+" "+Math.round(d.score*100)+"%",d.x1,Math.max(14,d.y1-4));
+  }
+}
+function ui(){
+  const cmd=desired()||(mode==="REMOTE"?"REMOTE":"STOP");
+  setT("cmd",cmd,cmd==="FORWARD"?"ok":cmd==="STOP"?"bad":"warn");
+  setT("reason",last?last.reason+(last.valid?"":" (invalid)"):"Idle");
+  setT("sCam",!camOK?"Off":cameraHealthy()?"OK "+W+"x"+H:"STALLED",cameraHealthy()?"ok":camOK?"bad":"");
+  if(aiOK){const age=last?Date.now()-last.t:99999;setT("sAI",age>CFG.MAX_AGE?"STALE "+(age/1000).toFixed(1)+"s":"OK "+fps.toFixed(1)+" fps",age>CFG.MAX_AGE?"bad":"ok");}
+  setT("sBle",chr?"Connected":"Disconnected",chr?"ok":"bad");
+  setT("sMode",mode==="AUTO"?"AUTONOMOUS":mode==="ESTOP"?"E-STOP":"REMOTE",mode==="AUTO"?"ok":mode==="ESTOP"?"bad":"warn");
+  setT("sSent",lastSent);
+  if(last){
+    setT("sLane",last.lane.status+(last.lane.off!==null?" ("+last.lane.off+"px)":""));
+    for(let z=0;z<3;z++){
+      setT("o"+z,String(last.objN[z]));
+      setT("f"+z,last.ratio[z]===null?"--":Math.round(last.ratio[z]*100)+"%");
+      setT("b"+z,last.blocked[z]?"BLOCKED":"clear",last.blocked[z]?"bad":"ok");
     }
+  }
+}
 
-    if (lastCommand === cmd) return;
-
-    try {
-        const data = new TextEncoder().encode(cmd);
-        await characteristic.writeValue(data);
-
-        lastCommand = cmd;
-        document.getElementById("command").innerText = cmd;
-
-    } catch (error) {
-        console.error(error);
-        document.getElementById("command").innerText = "ERROR";
+// ---------- main AI loop ----------
+async function loop(){
+  for(;;){
+    if(!camOK||!aiOK){await new Promise(r=>setTimeout(r,200));continue;}
+    const t0=performance.now();
+    try{
+      if(!cameraHealthy())throw new Error("Camera stopped or frozen");
+      fctx.drawImage(video,0,0,W,H);
+      const dets=await runYolo();
+      const seg=await runSeg();
+      last=analyze(dets,seg);draw(last);
+    }catch(e){
+      last={valid:false,decision:"STOP",reason:"AI/camera error: "+e.message,t:Date.now(),
+        ratio:[null,null,null],objN:[0,0,0],blocked:[true,true,true],dets:[],seg:null,lane:{status:"--",off:null}};
+      log(last.reason);
+      await new Promise(r=>setTimeout(r,300));
     }
+    clearStreak=(last.valid&&last.decision==="FORWARD")?clearStreak+1:0;
+    fps=1000/Math.max(1,performance.now()-t0);
+    await new Promise(r=>setTimeout(r,0));
+  }
 }
 
-async function startAuto() {
-    if (!characteristic) {
-        alert("Connect ESP32 first");
-        return;
+// ---------- command scheduler: on change + heartbeat ----------
+setInterval(()=>{
+  const want=desired();
+  if(want&&chr){
+    const now=Date.now();
+    if(want!==lastCmd||now-lastWrite>=CFG.HB){
+      if(want!==lastCmd)log("CMD "+want+(last?" - "+last.reason:""));
+      lastCmd=want;lastWrite=now;enqueue(want);
     }
+  }
+  ui();
+},100);
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&mode==="AUTO"){emergencyStop();log("Page hidden - stopped");}});
 
-    autonomous = true;
-
-    document.getElementById("mode").innerText = "AUTONOMOUS";
-
-    await sendCommand("CAM");
-}
-
-async function remoteMode() {
-    autonomous = false;
-
-    document.getElementById("mode").innerText = "REMOTE";
-
-    await sendCommand("REMOTE");
-}
-
-async function stopRobot() {
-    autonomous = false;
-
-    document.getElementById("mode").innerText = "STOP";
-
-    await sendCommand("CAM");
-    await sendCommand("STOP");
-}
+// ---------- buttons ----------
+$("startBtn").addEventListener("click",startCamera);
+$("connectBtn").addEventListener("click",connectBLE);
+$("autoBtn").addEventListener("click",goAuto);
+$("remoteBtn").addEventListener("click",goRemote);
+$("estop").addEventListener("pointerdown",emergencyStop);
+$("estop").addEventListener("click",emergencyStop);
+loop();
+log("Ready. Serve over HTTPS. Order: START CAMERA, CONNECT ESP32, AUTONOMOUS MODE.");
 </script>
-
-</body>
-</html>
+</body></html>
