@@ -8,7 +8,8 @@ body{margin:0;padding:10px;background:#0f1720;color:#e8eef4;font-family:system-u
 h1{font-size:18px;margin:4px 0 10px;text-align:center}
 .card{background:#1b2733;border-radius:10px;padding:10px;margin:8px 0}
 .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-button{padding:14px 8px;border:0;border-radius:8px;background:#1685d5;color:#fff;font-weight:700;font-size:14px}
+button{padding:14px 8px;border:0;border-radius:8px;background:#1685d5;color:#fff;font-weight:700;font-size:14px;touch-action:manipulation}
+button:active{filter:brightness(1.3)}
 button:disabled{opacity:.45}
 #estop{grid-column:1/3;background:#d32f2f;font-size:18px;padding:18px}
 #remoteBtn{background:#586673}
@@ -56,6 +57,76 @@ td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
 </div>
 <div class="card"><div id="log"></div></div>
 
+<!-- AI WORKER (runs YOLO + segmentation off the main thread) -->
+<script id="wk" type="javascript/worker">
+import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs";
+let cfg=null,yoloS=null,segS=null,walk=null,yc=null,yx=null,yIn=null,sc=null,sx=null;
+function iou(a,b){
+  const w=Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1)),h=Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
+  const i=w*h;return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-6);
+}
+async function init(m){
+  cfg=m.cfg;walk=new Set(cfg.WALK);
+  ort.env.wasm.wasmPaths=cfg.ORT;ort.env.wasm.numThreads=1;
+  self.postMessage({progress:"Loading YOLO..."});
+  yoloS=await ort.InferenceSession.create(cfg.YOLO_URL,{executionProviders:["wasm"]});
+  self.postMessage({progress:"Loading segmentation..."});
+  segS=await ort.InferenceSession.create(cfg.SEG_URL,{executionProviders:["wasm"]});
+}
+async function yolo(bmp,W,H){
+  const S=cfg.YOLO_SIZE,sc0=Math.min(S/W,S/H),nw=Math.round(W*sc0),nh=Math.round(H*sc0);
+  const px=Math.floor((S-nw)/2),py=Math.floor((S-nh)/2);
+  if(!yc){yc=new OffscreenCanvas(S,S);yx=yc.getContext("2d",{willReadFrequently:true});yIn=new Float32Array(3*S*S);}
+  yx.fillStyle="rgb(114,114,114)";yx.fillRect(0,0,S,S);yx.drawImage(bmp,px,py,nw,nh);
+  const d=yx.getImageData(0,0,S,S).data,n=S*S;
+  for(let i=0;i<n;i++){yIn[i]=d[4*i]/255;yIn[n+i]=d[4*i+1]/255;yIn[2*n+i]=d[4*i+2]/255;}
+  const out=await yoloS.run({[yoloS.inputNames[0]]:new ort.Tensor("float32",yIn,[1,3,S,S])});
+  const t=out[yoloS.outputNames[0]],dm=t.dims,v=t.data;
+  if(dm.length!==3)throw new Error("Bad YOLO output shape");
+  const tr=dm[1]===84,cnt=tr?dm[2]:dm[1];
+  if(!tr&&dm[2]!==84)throw new Error("Unexpected YOLO output "+dm.join("x"));
+  const val=(a,f)=>tr?v[f*cnt+a]:v[a*84+f];
+  const c=[];
+  for(let i=0;i<cnt;i++){
+    let bs=0,bc=0;
+    for(let k=0;k<80;k++){const s=val(i,k+4);if(s>bs){bs=s;bc=k;}}
+    if(!(bs>=cfg.CONF))continue;
+    const cx=val(i,0),cy=val(i,1),w=val(i,2),h=val(i,3);
+    const x1=Math.max(0,(cx-w/2-px)/sc0),y1=Math.max(0,(cy-h/2-py)/sc0),x2=Math.min(W,(cx+w/2-px)/sc0),y2=Math.min(H,(cy+h/2-py)/sc0);
+    if(x2>x1&&y2>y1)c.push({x1,y1,x2,y2,score:bs,cls:bc});
+  }
+  c.sort((a,b)=>b.score-a.score);
+  const kept=[];
+  for(const d2 of c){if(kept.every(k=>iou(d2,k)<cfg.IOU))kept.push(d2);if(kept.length>=30)break;}
+  return kept;
+}
+async function seg(bmp){
+  const SW=cfg.SEG_W,SH=cfg.SEG_H,n=SW*SH;
+  if(!sc){sc=new OffscreenCanvas(SW,SH);sx=sc.getContext("2d",{willReadFrequently:true});}
+  sx.drawImage(bmp,0,0,SW,SH);
+  const p=sx.getImageData(0,0,SW,SH).data,a=new Float32Array(3*n);
+  for(let i=0;i<n;i++){a[i]=(p[4*i]/255-.485)/.229;a[n+i]=(p[4*i+1]/255-.456)/.224;a[2*n+i]=(p[4*i+2]/255-.406)/.225;}
+  const out=await segS.run({[segS.inputNames[0]]:new ort.Tensor("float32",a,[1,3,SH,SW])});
+  const t=out[segS.outputNames[0]],dm=t.dims;
+  if(dm.length!==4||dm[1]!==150)throw new Error("Unexpected segmentation output "+dm.join("x"));
+  const C=dm[1],h=dm[2],w=dm[3],hw=h*w,d=t.data,free=new Uint8Array(hw);
+  for(let i=0;i<hw;i++){let b=-1e30,bi=0;for(let c=0;c<C;c++){const x=d[c*hw+i];if(x>b){b=x;bi=c;}}free[i]=walk.has(bi)?1:0;}
+  return{free,w,h};
+}
+self.onmessage=async e=>{
+  const m=e.data;
+  try{
+    if(m.type==="init"){await init(m);self.postMessage({id:m.id});}
+    else if(m.type==="infer"){
+      const dets=await yolo(m.bitmap,m.W,m.H);
+      const s=await seg(m.bitmap);
+      m.bitmap.close();
+      self.postMessage({id:m.id,dets,free:s.free,w:s.w,h:s.h},[s.free.buffer]);
+    }
+  }catch(err){self.postMessage({id:m.id,error:String(err&&err.message||err)});}
+};
+</script>
+
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
@@ -81,27 +152,26 @@ const CFG={
   LANE_LOST_STOP:true             // stop when no lane is found
 };
 // ADE20K ids treated as drivable: floor, road, grass, sidewalk, earth, rug, field, sand, path, runway, dirt track
-const WALK=new Set([3,6,9,11,13,28,29,46,52,54,91]);
+const WALK=[3,6,9,11,13,28,29,46,52,54,91];
 const COCO=["person","bicycle","car","motorcycle","airplane","bus","train","truck","boat","traffic light","fire hydrant","stop sign","parking meter","bench","bird","cat","dog","horse","sheep","cow","elephant","bear","zebra","giraffe","backpack","umbrella","handbag","tie","suitcase","frisbee","skis","snowboard","sports ball","kite","baseball bat","baseball glove","skateboard","surfboard","tennis racket","bottle","wine glass","cup","fork","knife","spoon","bowl","banana","apple","sandwich","orange","broccoli","carrot","hot dog","pizza","donut","cake","chair","couch","potted plant","bed","dining table","toilet","tv","laptop","mouse","remote","keyboard","cell phone","microwave","oven","toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear","hair drier","toothbrush"];
 
 // ---------- state ----------
-let ort=null,yoloS=null,segS=null,stream=null,track=null;
+let worker=null,rpc=new Map(),rid=0;
+let stream=null,track=null;
 let camOK=false,aiOK=false,starting=false,lastVF=0,lastT=-1;
 let W=640,H=360,G=null,MAP=null,wakeLock=null;
 let mode="REMOTE";                 // REMOTE | AUTO | ESTOP
-let chr=null,bleDev=null,q=[],writing=false,lastCmd=null,lastWrite=0,lastSent="--";
+let chr=null,bleDev=null,q=[],writing=false,lastCmd=null,lastWrite=0,lastSent="--",lastEstop=0;
 let last=null,clearStreak=0,fps=0,logLines=[];
 const frame=document.createElement("canvas"),fctx=frame.getContext("2d",{willReadFrequently:true});
-const ycv=document.createElement("canvas"),yctx=ycv.getContext("2d",{willReadFrequently:true});
-const scv=document.createElement("canvas"),sctx=scv.getContext("2d",{willReadFrequently:true});
 const mcv=document.createElement("canvas"),mctx=mcv.getContext("2d");
 const ov=$("ov"),ctx=ov.getContext("2d"),video=$("video");
-let yIn=null;
 
 function log(m){const t=new Date().toLocaleTimeString();logLines.push(t+" "+m);if(logLines.length>40)logLines.shift();$("log").textContent=logLines.join("\n");$("log").scrollTop=1e6;}
 function setT(id,txt,cls){const e=$(id);if(e.textContent!==txt)e.textContent=txt;e.className=cls||"";}
 window.addEventListener("error",e=>log("JS ERROR: "+e.message));
 window.addEventListener("unhandledrejection",e=>log("ERROR: "+(e.reason&&e.reason.message||e.reason)));
+log("Script loaded");
 
 // ---------- geometry (flat-ground pinhole model) ----------
 function geo(w,h){return{w,h,fy:(h/2)/Math.tan(CFG.VFOV_DEG*Math.PI/360),tilt:CFG.TILT_DEG*Math.PI/180};}
@@ -157,8 +227,11 @@ async function pump(){
 
 // ---------- modes ----------
 function emergencyStop(){
+  const now=Date.now();
   mode="ESTOP";clearStreak=0;q=[];lastCmd="STOP";
-  enqueue("CAM");enqueue("STOP");log("EMERGENCY STOP");
+  enqueue("CAM");enqueue("STOP");
+  if(now-lastEstop>500)log("EMERGENCY STOP");
+  lastEstop=now;
 }
 function goAuto(){
   if(!chr){log("Connect ESP32 first");return;}
@@ -181,6 +254,41 @@ function desired(){
   return"STOP";
 }
 
+// ---------- AI worker ----------
+function failAll(err){for(const [id,p] of rpc){clearTimeout(p.t);p.rej(err);}rpc.clear();}
+function startWorker(){
+  if(worker){try{worker.terminate();}catch(e){}worker=null;}
+  const url=URL.createObjectURL(new Blob([$("wk").textContent],{type:"text/javascript"}));
+  worker=new Worker(url,{type:"module"});
+  worker.onmessage=e=>{
+    const d=e.data;
+    if(d.progress){setT("sAI",d.progress,"warn");return;}
+    const p=rpc.get(d.id);if(!p)return;
+    rpc.delete(d.id);clearTimeout(p.t);
+    if(d.error)p.rej(new Error(d.error));else p.res(d);
+  };
+  worker.onerror=e=>{
+    log("Worker error: "+(e.message||"failed to start (check internet / CDN access)"));
+    aiOK=false;setT("sAI","Failed","bad");failAll(new Error("AI worker error"));
+  };
+}
+function call(msg,transfer,ms){
+  return new Promise((res,rej)=>{
+    if(!worker){rej(new Error("AI worker not running"));return;}
+    const id=++rid;
+    const t=setTimeout(()=>{rpc.delete(id);rej(new Error("AI timeout"));},ms);
+    rpc.set(id,{res,rej,t});
+    worker.postMessage(Object.assign({id},msg),transfer||[]);
+  });
+}
+async function loadModels(){
+  setT("sAI","Starting AI...","warn");
+  startWorker();
+  await call({type:"init",cfg:{ORT:CFG.ORT,YOLO_URL:CFG.YOLO_URL,SEG_URL:CFG.SEG_URL,YOLO_SIZE:CFG.YOLO_SIZE,
+    SEG_W:CFG.SEG_W,SEG_H:CFG.SEG_H,CONF:CFG.CONF,IOU:CFG.IOU,WALK:WALK}},null,240000);
+  aiOK=true;log("Models loaded (background worker)");
+}
+
 // ---------- camera ----------
 function cameraHealthy(){
   return camOK&&track&&track.readyState==="live"&&!track.muted&&Date.now()-lastVF<1500;
@@ -191,16 +299,6 @@ function watchFrames(){
     const cb=()=>{lastVF=Date.now();video.requestVideoFrameCallback(cb);};
     video.requestVideoFrameCallback(cb);
   }else setInterval(()=>{if(video.currentTime!==lastT){lastT=video.currentTime;lastVF=Date.now();}},200);
-}
-async function loadModels(){
-  setT("sAI","Loading runtime...","warn");
-  ort=await import(CFG.ORT+"ort.min.mjs");
-  ort.env.wasm.wasmPaths=CFG.ORT;ort.env.wasm.numThreads=1;
-  setT("sAI","Loading YOLO...","warn");
-  yoloS=await ort.InferenceSession.create(CFG.YOLO_URL,{executionProviders:["wasm"]});
-  setT("sAI","Loading segmentation...","warn");
-  segS=await ort.InferenceSession.create(CFG.SEG_URL,{executionProviders:["wasm"]});
-  aiOK=true;log("Models loaded");
 }
 async function startCamera(){
   if(starting||(camOK&&aiOK))return;starting=true;$("startBtn").disabled=true;
@@ -226,44 +324,212 @@ async function startCamera(){
   finally{starting=false;$("startBtn").disabled=false;}
 }
 
-// ---------- AI ----------
-function iou(a,b){
-  const w=Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1)),h=Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
-  const i=w*h;return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-6);
-}
-async function runYolo(){
-  const S=CFG.YOLO_SIZE,sc=Math.min(S/W,S/H),nw=Math.round(W*sc),nh=Math.round(H*sc);
-  const px=Math.floor((S-nw)/2),py=Math.floor((S-nh)/2);
-  if(ycv.width!==S){ycv.width=ycv.height=S;yIn=new Float32Array(3*S*S);}
-  yctx.fillStyle="rgb(114,114,114)";yctx.fillRect(0,0,S,S);yctx.drawImage(frame,px,py,nw,nh);
-  const d=yctx.getImageData(0,0,S,S).data,n=S*S;
-  for(let i=0;i<n;i++){yIn[i]=d[4*i]/255;yIn[n+i]=d[4*i+1]/255;yIn[2*n+i]=d[4*i+2]/255;}
-  const out=await yoloS.run({[yoloS.inputNames[0]]:new ort.Tensor("float32",yIn,[1,3,S,S])});
-  const t=out[yoloS.outputNames[0]],dm=t.dims,v=t.data;
-  if(dm.length!==3)throw new Error("Bad YOLO output shape");
-  const tr=dm[1]===84,cnt=tr?dm[2]:dm[1];
-  if(!tr&&dm[2]!==84)throw new Error("Unexpected YOLO output "+dm.join("x"));
-  const val=(a,f)=>tr?v[f*cnt+a]:v[a*84+f];
-  const c=[];
-  for(let i=0;i<cnt;i++){
-    let bs=0,bc=0;
-    for(let k=0;k<80;k++){const s=val(i,k+4);if(s>bs){bs=s;bc=k;}}
-    if(!(bs>=CFG.CONF))continue;
-    const cx=val(i,0),cy=val(i,1),w=val(i,2),h=val(i,3);
-    const x1=Math.max(0,(cx-w/2-px)/sc),y1=Math.max(0,(cy-h/2-py)/sc),x2=Math.min(W,(cx+w/2-px)/sc),y2=Math.min(H,(cy+h/2-py)/sc);
-    if(x2>x1&&y2>y1)c.push({x1,y1,x2,y2,score:bs,name:COCO[bc]});
+// ---------- lane detection ----------
+function laneEdges(seg){
+  const L=[],R=[],cx=seg.w>>1,y0=Math.floor(rowAtDist(CFG.Z3)/H*seg.h);
+  let both=0,offSum=0,offN=0,hasL=0,hasR=0;const rows=[];
+  for(let y=seg.h-1;y>=y0;y-=2){
+    const row=y*seg.w;if(!seg.free[row+cx])continue;
+    let l=cx,r=cx;while(l>0&&seg.free[row+l-1])l--;while(r<seg.w-1&&seg.free[row+r+1])r++;
+    const py=(y+.5)/seg.h*H,lx=l/seg.w*W,rx=(r+1)/seg.w*W,hl=l>0,hr=r<seg.w-1;
+    L.push({x:lx,y:py,hit:hl});R.push({x:rx,y:py,hit:hr});
+    if(hl)hasL++;if(hr)hasR++;
+    if(hl&&hr){both++;offSum+=(lx+rx)/2-W/2;offN++;rows.push({d:distAtRow(py),cx:(lx+rx)/2});}
   }
-  c.sort((a,b)=>b.score-a.score);
-  const kept=[];
-  for(const d of c){if(kept.every(k=>iou(d,k)<CFG.IOU))kept.push(d);if(kept.length>=30)break;}
-  return kept;
+  const st=both>=3?"BOTH EDGES":hasL>=3?"LEFT EDGE":hasR>=3?"RIGHT EDGE":"NONE";
+  return{L,R,rows,status:st,off:offN?Math.round(offSum/offN):null};
 }
-async function runSeg(){
-  const SW=CFG.SEG_W,SH=CFG.SEG_H,n=SW*SH;
-  if(scv.width!==SW){scv.width=SW;scv.height=SH;}
-  sctx.drawImage(frame,0,0,SW,SH);
-  const p=sctx.getImageData(0,0,SW,SH).data,a=new Float32Array(3*n);
-  for(let i=0;i<n;i++){a[i]=(p[4*i]/255-.485)/.229;a[n+i]=(p[4*i+1]/255-.456)/.224;a[2*n+i]=(p[4*i+2]/255-.406)/.225;}
-  const out=await segS.run({[segS.inputNames[0]]:new ort.Tensor("float32",a,[1,3,SH,SW])});
-  const t=out[segS.outputNames[0]],dm=t.dims;
-  if(dm.length!==4||dm[1]!==150)throw new
+function offsetFromRows(rows){
+  let s=0,n=0;
+  for(const r of rows){if(r.d>=CFG.LOOK0&&r.d<=CFG.LOOK1){s+=(r.cx-W/2)*r.d/G.fy;n++;}}
+  return n>=CFG.MIN_ROWS?s/n:null;   // metres, + = lane centre is to the right
+}
+function laneLines(){
+  const yTop=Math.max(0,Math.floor(rowAtDist(CFG.LOOK1+1))),yBot=Math.min(H-1,Math.floor(rowAtDist(CFG.LOOK0)));
+  if(yBot-yTop<8)return{valid:false,src:"LINES"};
+  const px=fctx.getImageData(0,yTop,W,yBot-yTop+1).data;
+  const rows=[],pts=[],marks=[];
+  const lum=new Uint8Array(W),flag=new Uint8Array(W),tmp=new Uint8Array(Math.ceil(W/4));
+  for(let y=yTop;y<=yBot;y+=4){
+    const d=distAtRow(y);if(!isFinite(d)||d<CFG.LOOK0||d>CFG.LOOK1+1)continue;
+    const o=(y-yTop)*W*4;let k=0;
+    for(let x=0;x<W;x++){const i=o+4*x;lum[x]=(px[i]*77+px[i+1]*150+px[i+2]*29)>>8;if((x&3)===0)tmp[k++]=lum[x];}
+    const med=tmp.slice(0,k).sort()[k>>1];
+    for(let x=0;x<W;x++){
+      const i=o+4*x,r=px[i],g=px[i+1],b=px[i+2];
+      flag[x]=(lum[x]<med-CFG.DARK_D||lum[x]>med+CFG.BRIGHT_D||(r>140&&g>110&&b<90&&r-b>70))?1:0;
+    }
+    const exp=G.fy*CFG.LANE_LINE_W/d,minW=Math.max(2,exp*0.4),maxW=exp*3+4,hw=halfW(d);
+    let left=null,right=null,x=0;
+    while(x<W){
+      if(!flag[x]){x++;continue;}
+      const s=x;while(x<W&&flag[x])x++;
+      const w=x-s;if(w<minW||w>maxW)continue;
+      const c=(s+x-1)/2,dx=c-W/2;
+      if(Math.abs(dx)>1.8*hw)continue;
+      if(dx<0){if(left===null||c>left)left=c;}else{if(right===null||c<right)right=c;}
+    }
+    let cx=null;
+    if(left!==null&&right!==null){const gap=right-left;if(gap>1.2*hw&&gap<2.8*hw)cx=(left+right)/2;}
+    else if(left!==null)cx=left+hw;
+    else if(right!==null)cx=right-hw;
+    if(cx===null)continue;
+    rows.push({d,cx});pts.push({x:cx,y});
+    if(left!==null)marks.push({x:left,y});
+    if(right!==null)marks.push({x:right,y});
+  }
+  const off=offsetFromRows(rows);
+  return off===null?{valid:false,src:"LINES"}:{valid:true,src:"LINES",off,pts,marks};
+}
+function computeLane(edges){
+  let res=null;
+  if(CFG.LANE_MODE!=="EDGES")res=laneLines();
+  if((!res||!res.valid)&&CFG.LANE_MODE!=="LINES"){
+    const o=offsetFromRows(edges.rows);
+    res=o===null?{valid:false,src:"NONE"}:{valid:true,src:"EDGES",off:o,pts:edges.rows.map(r=>({x:r.cx,y:rowAtDist(r.d)})),marks:[]};
+  }
+  return res||{valid:false,src:"NONE"};
+}
+
+// ---------- decision ----------
+function analyze(dets,seg){
+  if(!MAP||MAP.W!==W||MAP.H!==H||MAP.mw!==seg.w||MAP.mh!==seg.h)MAP=buildMap(seg.w,seg.h);
+  const fc=[0,0,0];
+  for(let i=0;i<seg.free.length;i++){const z=MAP.zone[i];if(z>=0&&seg.free[i])fc[z]++;}
+  const ratio=fc.map((f,z)=>MAP.tot[z]>=8?f/MAP.tot[z]:null);
+  const objN=[0,0,0],objB=[0,0,0];
+  for(const d of dets){
+    const dist=distAtRow(Math.min(d.y2,H)),z=zoneOf(dist);d.blk=false;if(z<0)continue;
+    objN[z]++;const hw=halfWD(dist);
+    if(d.x2>W/2-hw&&d.x1<W/2+hw){objB[z]++;d.blk=true;}
+  }
+  const blocked=[0,1,2].map(z=>objB[z]>0||(ratio[z]!==null&&ratio[z]<CFG.FREE_MIN_Z[z]));
+  let decision="STOP",reason,valid=true;
+  if(ratio[0]===null||ratio[1]===null){valid=false;reason="No free-space data";}
+  else if(blocked[0])reason="Near zone blocked";
+  else if(blocked[1])reason="Middle zone blocked";
+  else{decision="FORWARD";reason=blocked[2]?"Near+middle clear (far object shown only)":"Near+middle clear";}
+  const edges=laneEdges(seg),ln=computeLane(edges);
+  let steer="STOP";
+  if(valid&&decision==="FORWARD"){
+    if(ln.valid){
+      const cr=CFG.STEER_INVERT?"LEFT":"RIGHT",cl=CFG.STEER_INVERT?"RIGHT":"LEFT";
+      steer=ln.off>CFG.DEADBAND?cr:ln.off<-CFG.DEADBAND?cl:"FORWARD";
+      reason+=" | lane "+ln.src+" "+Math.round(ln.off*100)+"cm -> "+steer;
+    }else if(CFG.LANE_LOST_STOP){reason="Lane lost - stopped";}
+    else steer="FORWARD";
+  }
+  return{valid,decision,reason,ratio,objN,blocked,dets,seg,lane:edges,ln,steer,t:Date.now()};
+}
+
+// ---------- drawing / UI ----------
+function draw(r){
+  ctx.clearRect(0,0,W,H);
+  const s=r.seg;
+  if(mcv.width!==s.w||mcv.height!==s.h){mcv.width=s.w;mcv.height=s.h;}
+  const img=mctx.createImageData(s.w,s.h);
+  for(let i=0;i<s.free.length;i++){const f=s.free[i];img.data[4*i]=f?0:255;img.data[4*i+1]=f?255:0;img.data[4*i+2]=0;img.data[4*i+3]=f?35:30;}
+  mctx.putImageData(img,0,0);ctx.drawImage(mcv,0,0,W,H);
+  const bounds=[0,CFG.Z1,CFG.Z2,CFG.Z3],dB=Math.max(0.01,distAtRow(H));
+  ctx.font="bold "+Math.round(W/45)+"px Arial";
+  for(let z=0;z<3;z++){
+    const lo=Math.max(bounds[z],dB),hi=bounds[z+1];
+    const yl=rowAtDist(lo),yh=rowAtDist(hi),wl=halfW(lo),wh=halfW(hi);
+    ctx.beginPath();ctx.moveTo(W/2-wl,yl);ctx.lineTo(W/2+wl,yl);ctx.lineTo(W/2+wh,yh);ctx.lineTo(W/2-wh,yh);ctx.closePath();
+    ctx.fillStyle=r.blocked[z]?"rgba(255,60,60,.28)":"rgba(0,230,118,.14)";ctx.fill();
+    ctx.strokeStyle="#fff";ctx.lineWidth=1;ctx.stroke();
+    ctx.fillStyle="#fff";ctx.fillText(["0-3m","3-6m","6-10m"][z],W/2-wh+4,yh+Math.round(W/40));
+  }
+  ctx.lineWidth=3;
+  for(const [E,c] of [[r.lane.L,"#00e5ff"],[r.lane.R,"#ff9100"]]){
+    ctx.strokeStyle=c;ctx.beginPath();let st=false;
+    for(const p of E){if(!p.hit){st=false;continue;}if(!st){ctx.moveTo(p.x,p.y);st=true;}else ctx.lineTo(p.x,p.y);}
+    ctx.stroke();
+  }
+  if(r.ln&&r.ln.valid){
+    ctx.strokeStyle="#ffeb3b";ctx.lineWidth=4;ctx.beginPath();
+    r.ln.pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.stroke();
+    ctx.fillStyle="#ff4081";for(const p of r.ln.marks)ctx.fillRect(p.x-3,p.y-3,6,6);
+  }
+  ctx.lineWidth=2;
+  for(const d of r.dets){
+    ctx.strokeStyle=d.blk?"#ff1744":"#00d9ff";ctx.strokeRect(d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
+    ctx.fillStyle=ctx.strokeStyle;ctx.fillText(d.name+" "+Math.round(d.score*100)+"%",d.x1,Math.max(14,d.y1-4));
+  }
+}
+function ui(){
+  const cmd=desired()||(mode==="REMOTE"?"REMOTE":"STOP");
+  setT("cmd",cmd,cmd==="FORWARD"?"ok":cmd==="STOP"?"bad":"warn");
+  setT("reason",last?last.reason+(last.valid?"":" (invalid)"):"Idle");
+  setT("sCam",!camOK?"Off":cameraHealthy()?"OK "+W+"x"+H:"STALLED",cameraHealthy()?"ok":camOK?"bad":"");
+  if(aiOK){const age=last?Date.now()-last.t:99999;setT("sAI",age>CFG.MAX_AGE?"STALE "+(age/1000).toFixed(1)+"s":"OK "+fps.toFixed(1)+" fps",age>CFG.MAX_AGE?"bad":"ok");}
+  setT("sBle",chr?"Connected":"Disconnected",chr?"ok":"bad");
+  setT("sMode",mode==="AUTO"?"AUTONOMOUS":mode==="ESTOP"?"E-STOP":"REMOTE",mode==="AUTO"?"ok":mode==="ESTOP"?"bad":"warn");
+  setT("sSent",lastSent);
+  if(last){
+    setT("sLane",last.ln&&last.ln.valid?last.ln.src+" "+Math.round(last.ln.off*100)+"cm":"LOST",last.ln&&last.ln.valid?"ok":"bad");
+    for(let z=0;z<3;z++){
+      setT("o"+z,String(last.objN[z]));
+      setT("f"+z,last.ratio[z]===null?"--":Math.round(last.ratio[z]*100)+"%");
+      setT("b"+z,last.blocked[z]?"BLOCKED":"clear",last.blocked[z]?"bad":"ok");
+    }
+  }
+}
+
+// ---------- main AI loop ----------
+async function loop(){
+  for(;;){
+    if(!camOK||!aiOK){await new Promise(r=>setTimeout(r,200));continue;}
+    if(mode==="AUTO"&&last&&last.steer&&last.steer!=="STOP"){
+      const w=last.t+(last.steer==="FORWARD"?CFG.FWD_MS:CFG.TURN_MS)+CFG.SETTLE_MS-Date.now();
+      if(w>0)await new Promise(r=>setTimeout(r,w));
+    }
+    const t0=performance.now();
+    try{
+      if(!cameraHealthy())throw new Error("Camera stopped or frozen");
+      fctx.drawImage(video,0,0,W,H);
+      const bmp=await createImageBitmap(frame);
+      const res=await call({type:"infer",bitmap:bmp,W:W,H:H},[bmp],20000);
+      const dets=res.dets.map(d=>({x1:d.x1,y1:d.y1,x2:d.x2,y2:d.y2,score:d.score,name:COCO[d.cls]||"object"}));
+      const seg={free:res.free,w:res.w,h:res.h};
+      last=analyze(dets,seg);draw(last);
+    }catch(e){
+      last={valid:false,decision:"STOP",steer:"STOP",reason:"AI/camera error: "+e.message,t:Date.now(),
+        ratio:[null,null,null],objN:[0,0,0],blocked:[true,true,true],dets:[],seg:null,
+        lane:{status:"--",off:null,rows:[]},ln:{valid:false,src:"NONE"}};
+      log(last.reason);
+      await new Promise(r=>setTimeout(r,300));
+    }
+    clearStreak=(last.valid&&last.decision==="FORWARD")?clearStreak+1:0;
+    fps=1000/Math.max(1,performance.now()-t0);
+    await new Promise(r=>setTimeout(r,0));
+  }
+}
+
+// ---------- command scheduler: on change + heartbeat ----------
+setInterval(()=>{
+  const want=desired();
+  if(want&&chr){
+    const now=Date.now();
+    if(want!==lastCmd||now-lastWrite>=CFG.HB){
+      if(want!==lastCmd)log("CMD "+want+(last?" - "+last.reason:""));
+      lastCmd=want;lastWrite=now;enqueue(want);
+    }
+  }
+  ui();
+},100);
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&mode==="AUTO"){emergencyStop();log("Page hidden - stopped");}});
+
+// ---------- buttons ----------
+function bind(id,name,fn){$(id).addEventListener("click",()=>{log("Button: "+name);fn();});}
+bind("startBtn","START CAMERA",startCamera);
+bind("connectBtn","CONNECT ESP32",connectBLE);
+bind("autoBtn","AUTONOMOUS MODE",goAuto);
+bind("remoteBtn","REMOTE MODE",goRemote);
+$("estop").addEventListener("pointerdown",emergencyStop);
+$("estop").addEventListener("click",emergencyStop);
+loop();
+log("Ready. Serve over HTTPS. Order: START CAMERA, CONNECT ESP32, AUTONOMOUS MODE.");
+</script>
+<div class="small" style="text-align:center;margin:10px">— end of page —</div>
+</body></html>
