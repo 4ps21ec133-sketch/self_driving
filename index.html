@@ -65,11 +65,20 @@ const CFG={
   YOLO_URL:"https://raw.githubusercontent.com/4ps21ec133-sketch/self_driving/main/yolov8n.onnx",
   SEG_URL:"https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model_quantized.onnx",
   ORT:"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/",
-  YOLO_SIZE:640, SEG_W:320, SEG_H:192, CONF:0.35, IOU:0.45,
+  YOLO_SIZE:640, SEG_W:384, SEG_H:224, CONF:0.25, IOU:0.45,
   CAM_H:0.50, TILT_DEG:15, VFOV_DEG:45, CORRIDOR:1.29,   // CALIBRATE TILT_DEG and VFOV_DEG
+  DETECT_W:1.70,                  // wider "must be clear" strip than the drawn 1.29 m corridor
   Z1:3, Z2:6, Z3:10,
-  FREE_MIN:0.60,      // min walkable fraction in a zone, else "unknown obstacle"
-  CLEAR_FRAMES:2, MAX_AGE:800, HB:250
+  FREE_MIN_Z:[0.60,0.75,0.80],    // min walkable fraction per zone, else "unknown obstacle"
+  CLEAR_FRAMES:2, MAX_AGE:800, HB:250,
+  // ---- lane following ----
+  LANE_MODE:"AUTO",               // "LINES" (painted lines), "EDGES" (drivable-area edges), "AUTO" (lines, then edges)
+  LANE_LINE_W:0.05, DARK_D:60, BRIGHT_D:55,
+  LOOK0:1.0, LOOK1:3.0, MIN_ROWS:4,
+  DEADBAND:0.12,                  // metres of lane-centre offset before steering
+  TURN_MS:250, FWD_MS:600, SETTLE_MS:250,
+  STEER_INVERT:false,             // set true if LEFT/RIGHT turn the wrong way
+  LANE_LOST_STOP:true             // stop when no lane is found
 };
 // ADE20K ids treated as drivable: floor, road, grass, sidewalk, earth, rug, field, sand, path, runway, dirt track
 const WALK=new Set([3,6,9,11,13,28,29,46,52,54,91]);
@@ -99,12 +108,13 @@ function geo(w,h){return{w,h,fy:(h/2)/Math.tan(CFG.VFOV_DEG*Math.PI/360),tilt:CF
 function distAtRow(y){const a=G.tilt+Math.atan((y-G.h/2)/G.fy);return a>0.01?CFG.CAM_H/Math.tan(a):Infinity;}
 function rowAtDist(d){const y=G.h/2+G.fy*Math.tan(Math.atan(CFG.CAM_H/d)-G.tilt);return Math.max(0,Math.min(G.h,y));}
 function halfW(d){return G.fy*(CFG.CORRIDOR/2)/d;}
+function halfWD(d){return G.fy*(CFG.DETECT_W/2)/d;}
 function zoneOf(d){return d<CFG.Z1?0:d<CFG.Z2?1:d<CFG.Z3?2:-1;}
 function buildMap(mw,mh){
   const zone=new Int8Array(mw*mh).fill(-1),tot=[0,0,0];
   for(let y=0;y<mh;y++){
     const py=(y+.5)/mh*H,d=distAtRow(py),z=zoneOf(d);if(z<0)continue;
-    const hw=halfW(d);
+    const hw=halfWD(d);
     for(let x=0;x<mw;x++){const px=(x+.5)/mw*W;if(Math.abs(px-W/2)<=hw){zone[y*mw+x]=z;tot[z]++;}}
   }
   return{zone,tot,mw,mh,W,H};
@@ -163,9 +173,12 @@ function goRemote(){
 function desired(){
   if(mode==="ESTOP")return"STOP";
   if(mode!=="AUTO")return null;
-  const r=last;
-  if(!r||!r.valid||Date.now()-r.t>CFG.MAX_AGE||!cameraHealthy())return"STOP";
-  return(r.decision==="FORWARD"&&clearStreak>=CFG.CLEAR_FRAMES)?"FORWARD":"STOP";
+  const r=last,age=r?Date.now()-r.t:1e9;
+  if(!r||!r.valid||age>CFG.MAX_AGE||!cameraHealthy())return"STOP";
+  if(r.decision!=="FORWARD"||clearStreak<CFG.CLEAR_FRAMES)return"STOP";
+  if(r.steer==="LEFT"||r.steer==="RIGHT")return age<CFG.TURN_MS?r.steer:"STOP";
+  if(r.steer==="FORWARD")return age<CFG.FWD_MS?"FORWARD":"STOP";
+  return"STOP";
 }
 
 // ---------- camera ----------
@@ -253,138 +266,4 @@ async function runSeg(){
   for(let i=0;i<n;i++){a[i]=(p[4*i]/255-.485)/.229;a[n+i]=(p[4*i+1]/255-.456)/.224;a[2*n+i]=(p[4*i+2]/255-.406)/.225;}
   const out=await segS.run({[segS.inputNames[0]]:new ort.Tensor("float32",a,[1,3,SH,SW])});
   const t=out[segS.outputNames[0]],dm=t.dims;
-  if(dm.length!==4||dm[1]!==150)throw new Error("Unexpected segmentation output "+dm.join("x"));
-  const C=dm[1],h=dm[2],w=dm[3],hw=h*w,d=t.data,free=new Uint8Array(hw);
-  for(let i=0;i<hw;i++){let b=-1e30,bi=0;for(let c=0;c<C;c++){const x=d[c*hw+i];if(x>b){b=x;bi=c;}}free[i]=WALK.has(bi)?1:0;}
-  return{free,w,h};
-}
-function laneEdges(seg){
-  const L=[],R=[],cx=seg.w>>1,y0=Math.floor(rowAtDist(CFG.Z3)/H*seg.h);
-  let both=0,offSum=0,offN=0,hasL=0,hasR=0;
-  for(let y=seg.h-1;y>=y0;y-=2){
-    const row=y*seg.w;if(!seg.free[row+cx])continue;
-    let l=cx,r=cx;while(l>0&&seg.free[row+l-1])l--;while(r<seg.w-1&&seg.free[row+r+1])r++;
-    const py=(y+.5)/seg.h*H,lx=l/seg.w*W,rx=(r+1)/seg.w*W,hl=l>0,hr=r<seg.w-1;
-    L.push({x:lx,y:py,hit:hl});R.push({x:rx,y:py,hit:hr});
-    if(hl)hasL++;if(hr)hasR++;
-    if(hl&&hr){both++;offSum+=(lx+rx)/2-W/2;offN++;}
-  }
-  const st=both>=3?"BOTH EDGES":hasL>=3?"LEFT EDGE":hasR>=3?"RIGHT EDGE":"NONE";
-  return{L,R,status:st,off:offN?Math.round(offSum/offN):null};
-}
-function analyze(dets,seg){
-  if(!MAP||MAP.W!==W||MAP.H!==H||MAP.mw!==seg.w||MAP.mh!==seg.h)MAP=buildMap(seg.w,seg.h);
-  const fc=[0,0,0];
-  for(let i=0;i<seg.free.length;i++){const z=MAP.zone[i];if(z>=0&&seg.free[i])fc[z]++;}
-  const ratio=fc.map((f,z)=>MAP.tot[z]>=8?f/MAP.tot[z]:null);
-  const objN=[0,0,0],objB=[0,0,0];
-  for(const d of dets){
-    const dist=distAtRow(Math.min(d.y2,H)),z=zoneOf(dist);d.blk=false;if(z<0)continue;
-    objN[z]++;const hw=halfW(dist);
-    if(d.x2>W/2-hw&&d.x1<W/2+hw){objB[z]++;d.blk=true;}
-  }
-  const blocked=[0,1,2].map(z=>objB[z]>0||(ratio[z]!==null&&ratio[z]<CFG.FREE_MIN));
-  let decision="STOP",reason,valid=true;
-  if(ratio[0]===null||ratio[1]===null){valid=false;reason="No free-space data";}
-  else if(blocked[0])reason="Near zone blocked";
-  else if(blocked[1])reason="Middle zone blocked";
-  else{decision="FORWARD";reason=blocked[2]?"Near+middle clear (far object shown only)":"Near+middle clear";}
-  return{valid,decision,reason,ratio,objN,blocked,dets,seg,lane:laneEdges(seg),t:Date.now()};
-}
-
-// ---------- drawing / UI ----------
-function draw(r){
-  ctx.clearRect(0,0,W,H);
-  const s=r.seg,img=mctx.createImageData(s.w,s.h);
-  if(mcv.width!==s.w){mcv.width=s.w;mcv.height=s.h;}
-  for(let i=0;i<s.free.length;i++){const f=s.free[i];img.data[4*i]=f?0:255;img.data[4*i+1]=f?255:0;img.data[4*i+2]=0;img.data[4*i+3]=f?35:30;}
-  mctx.putImageData(img,0,0);ctx.drawImage(mcv,0,0,W,H);
-  const bounds=[0,CFG.Z1,CFG.Z2,CFG.Z3],dB=Math.max(0.01,distAtRow(H));
-  ctx.font="bold "+Math.round(W/45)+"px Arial";
-  for(let z=0;z<3;z++){
-    const lo=Math.max(bounds[z],dB),hi=bounds[z+1];
-    const yl=rowAtDist(lo),yh=rowAtDist(hi),wl=halfW(lo),wh=halfW(hi);
-    ctx.beginPath();ctx.moveTo(W/2-wl,yl);ctx.lineTo(W/2+wl,yl);ctx.lineTo(W/2+wh,yh);ctx.lineTo(W/2-wh,yh);ctx.closePath();
-    ctx.fillStyle=r.blocked[z]?"rgba(255,60,60,.28)":"rgba(0,230,118,.14)";ctx.fill();
-    ctx.strokeStyle="#fff";ctx.lineWidth=1;ctx.stroke();
-    ctx.fillStyle="#fff";ctx.fillText(["0-3m","3-6m","6-10m"][z],W/2-wh+4,yh+Math.round(W/40));
-  }
-  ctx.lineWidth=3;
-  for(const [E,c] of [[r.lane.L,"#00e5ff"],[r.lane.R,"#ff9100"]]){
-    ctx.strokeStyle=c;ctx.beginPath();let st=false;
-    for(const p of E){if(!p.hit){st=false;continue;}if(!st){ctx.moveTo(p.x,p.y);st=true;}else ctx.lineTo(p.x,p.y);}
-    ctx.stroke();
-  }
-  ctx.lineWidth=2;
-  for(const d of r.dets){
-    ctx.strokeStyle=d.blk?"#ff1744":"#00d9ff";ctx.strokeRect(d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
-    ctx.fillStyle=ctx.strokeStyle;ctx.fillText(d.name+" "+Math.round(d.score*100)+"%",d.x1,Math.max(14,d.y1-4));
-  }
-}
-function ui(){
-  const cmd=desired()||(mode==="REMOTE"?"REMOTE":"STOP");
-  setT("cmd",cmd,cmd==="FORWARD"?"ok":cmd==="STOP"?"bad":"warn");
-  setT("reason",last?last.reason+(last.valid?"":" (invalid)"):"Idle");
-  setT("sCam",!camOK?"Off":cameraHealthy()?"OK "+W+"x"+H:"STALLED",cameraHealthy()?"ok":camOK?"bad":"");
-  if(aiOK){const age=last?Date.now()-last.t:99999;setT("sAI",age>CFG.MAX_AGE?"STALE "+(age/1000).toFixed(1)+"s":"OK "+fps.toFixed(1)+" fps",age>CFG.MAX_AGE?"bad":"ok");}
-  setT("sBle",chr?"Connected":"Disconnected",chr?"ok":"bad");
-  setT("sMode",mode==="AUTO"?"AUTONOMOUS":mode==="ESTOP"?"E-STOP":"REMOTE",mode==="AUTO"?"ok":mode==="ESTOP"?"bad":"warn");
-  setT("sSent",lastSent);
-  if(last){
-    setT("sLane",last.lane.status+(last.lane.off!==null?" ("+last.lane.off+"px)":""));
-    for(let z=0;z<3;z++){
-      setT("o"+z,String(last.objN[z]));
-      setT("f"+z,last.ratio[z]===null?"--":Math.round(last.ratio[z]*100)+"%");
-      setT("b"+z,last.blocked[z]?"BLOCKED":"clear",last.blocked[z]?"bad":"ok");
-    }
-  }
-}
-
-// ---------- main AI loop ----------
-async function loop(){
-  for(;;){
-    if(!camOK||!aiOK){await new Promise(r=>setTimeout(r,200));continue;}
-    const t0=performance.now();
-    try{
-      if(!cameraHealthy())throw new Error("Camera stopped or frozen");
-      fctx.drawImage(video,0,0,W,H);
-      const dets=await runYolo();
-      const seg=await runSeg();
-      last=analyze(dets,seg);draw(last);
-    }catch(e){
-      last={valid:false,decision:"STOP",reason:"AI/camera error: "+e.message,t:Date.now(),
-        ratio:[null,null,null],objN:[0,0,0],blocked:[true,true,true],dets:[],seg:null,lane:{status:"--",off:null}};
-      log(last.reason);
-      await new Promise(r=>setTimeout(r,300));
-    }
-    clearStreak=(last.valid&&last.decision==="FORWARD")?clearStreak+1:0;
-    fps=1000/Math.max(1,performance.now()-t0);
-    await new Promise(r=>setTimeout(r,0));
-  }
-}
-
-// ---------- command scheduler: on change + heartbeat ----------
-setInterval(()=>{
-  const want=desired();
-  if(want&&chr){
-    const now=Date.now();
-    if(want!==lastCmd||now-lastWrite>=CFG.HB){
-      if(want!==lastCmd)log("CMD "+want+(last?" - "+last.reason:""));
-      lastCmd=want;lastWrite=now;enqueue(want);
-    }
-  }
-  ui();
-},100);
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&mode==="AUTO"){emergencyStop();log("Page hidden - stopped");}});
-
-// ---------- buttons ----------
-$("startBtn").addEventListener("click",startCamera);
-$("connectBtn").addEventListener("click",connectBLE);
-$("autoBtn").addEventListener("click",goAuto);
-$("remoteBtn").addEventListener("click",goRemote);
-$("estop").addEventListener("pointerdown",emergencyStop);
-$("estop").addEventListener("click",emergencyStop);
-loop();
-log("Ready. Serve over HTTPS. Order: START CAMERA, CONNECT ESP32, AUTONOMOUS MODE.");
-</script>
-</body></html>
+  if(dm.length!==4||dm[1]!==150)throw new
