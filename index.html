@@ -1,523 +1,279 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI Robot Dashboard</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Robot</title>
 <style>
-*{box-sizing:border-box}
-body{margin:0;padding:10px;background:#0f1720;color:#e8eef4;font-family:system-ui,Arial,sans-serif}
-h1{font-size:18px;margin:4px 0 10px;text-align:center}
-.card{background:#1b2733;border-radius:10px;padding:10px;margin:8px 0}
-.btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-button{padding:14px 8px;border:0;border-radius:8px;background:#1685d5;color:#fff;font-weight:700;font-size:14px;touch-action:manipulation}
-button:active{filter:brightness(1.3)}
-button:disabled{opacity:.45}
-#estop{grid-column:1/3;background:#d32f2f;font-size:18px;padding:18px}
-#remoteBtn,#calBtn{background:#586673}
-#calBtn{grid-column:1/3;font-size:13px}
-#view{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden}
-video,canvas{position:absolute;inset:0;width:100%;height:100%}
-.chips{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:13px}
-.chip b{display:block;font-size:11px;color:#9fb0c0;font-weight:400}
-.ok{color:#00e676}.warn{color:#ffc107}.bad{color:#ff5252}
-#cmd{font-size:28px;font-weight:800;text-align:center}
-table{width:100%;border-collapse:collapse;font-size:13px}
-td,th{padding:5px;text-align:center;border-bottom:1px solid #2c3b4a}
-#log{font:11px monospace;max-height:150px;overflow:auto;white-space:pre-wrap;color:#b8c7d6}
-.small{font-size:12px;color:#9fb0c0}
-</style></head>
+  body { font-family:sans-serif; background:#111; color:#eee; margin:0; padding:12px; text-align:center; touch-action:manipulation; }
+  canvas { width:100%; max-width:420px; border-radius:8px; }
+  button { font-size:17px; padding:13px 16px; margin:4px; border:0; border-radius:8px; background:#2d6cdf; color:#fff; user-select:none; }
+  button:disabled { opacity:.4; }
+  #stop { background:#c62828; }
+  .zones { display:flex; max-width:420px; margin:8px auto; gap:4px; }
+  .zones div { flex:1; padding:10px 0; background:#444; border-radius:6px; }
+  label { display:block; margin:8px 0; }
+  input[type=range] { width:80%; max-width:320px; }
+  #action { font-size:28px; margin:6px; }
+  .pad button { touch-action:none; }
+</style>
+</head>
 <body>
-<h1>AI AUTONOMOUS ROBOT</h1>
-<div class="card btns">
-  <button id="estop">EMERGENCY STOP</button>
-  <button id="startBtn">START CAMERA</button>
-  <button id="connectBtn">CONNECT ESP32</button>
-  <button id="autoBtn">AUTONOMOUS MODE</button>
-  <button id="remoteBtn">REMOTE MODE</button>
-  <button id="calBtn">CALIBRATE FOV (box on floor, centred, 3 m ahead)</button>
+<video id="video" autoplay playsinline muted style="position:absolute;width:1px;height:1px;opacity:0"></video>
+<canvas id="view" width="160" height="120"></canvas>
+<div class="zones"><div id="zl">L</div><div id="zc">C</div><div id="zr">R</div></div>
+<div id="action">STOP</div>
+<div id="status">Starting camera...</div>
+
+<button id="connect">Connect robot</button>
+<button id="learn">Learn floor</button>
+<button id="start" disabled>Start auto</button>
+<button id="stop">STOP</button>
+
+<p>Motor test (press and hold)</p>
+<div class="pad">
+  <button data-cmd="FORWARD">Forward</button><br>
+  <button data-cmd="LEFT">Left</button>
+  <button data-cmd="REVERSE">Reverse</button>
+  <button data-cmd="RIGHT">Right</button>
 </div>
-<div class="card"><div id="view"><video id="video" autoplay playsinline muted></video><canvas id="ov"></canvas></div></div>
-<div class="card">
-  <div id="cmd">STOP</div>
-  <div id="reason" class="small" style="text-align:center">Idle</div>
-  <div class="chips" style="margin-top:8px">
-    <div class="chip"><b>Camera</b><span id="sCam">Off</span></div>
-    <div class="chip"><b>AI</b><span id="sAI">Not loaded</span></div>
-    <div class="chip"><b>BLE</b><span id="sBle">Disconnected</span></div>
-    <div class="chip"><b>Mode</b><span id="sMode">REMOTE</span></div>
-    <div class="chip"><b>Lane (display only)</b><span id="sLane">--</span></div>
-    <div class="chip"><b>Last sent</b><span id="sSent">--</span></div>
-    <div class="chip"><b>Camera tilt</b><span id="sTilt">--</span></div>
-    <div class="chip"><b>Nearest obstacle</b><span id="sObs">--</span></div>
-  </div>
-</div>
-<div class="card">
-  <table>
-    <tr><th>Zone</th><th>Objects</th><th>Free</th><th>State</th></tr>
-    <tr><td>Near 0–3 m</td><td id="o0">0</td><td id="f0">--</td><td id="b0">--</td></tr>
-    <tr><td>Middle 3–6 m</td><td id="o1">0</td><td id="f1">--</td><td id="b1">--</td></tr>
-    <tr><td>Far 6–10 m</td><td id="o2">0</td><td id="f2">--</td><td id="b2">--</td></tr>
-  </table>
-  <p class="small">Autonomous mode sends only FORWARD or STOP. Only the Near zone stops the robot; Middle and Far are displayed only. Distances are single-camera, flat-ground estimates.</p>
-</div>
-<div class="card"><div id="log"></div></div>
 
-<!-- AI WORKER (runs YOLO + segmentation off the main thread) -->
-<script id="wk" type="javascript/worker">
-import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs";
-let cfg=null,yoloS=null,segS=null,walk=null,yc=null,yx=null,yIn=null,sc=null,sx=null;
-function iou(a,b){
-  const w=Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1)),h=Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
-  const i=w*h;return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-6);
-}
-async function init(m){
-  cfg=m.cfg;walk=new Set(cfg.WALK);
-  ort.env.wasm.wasmPaths=cfg.ORT;ort.env.wasm.numThreads=1;
-  self.postMessage({progress:"Loading YOLO..."});
-  yoloS=await ort.InferenceSession.create(cfg.YOLO_URL,{executionProviders:["wasm"]});
-  self.postMessage({progress:"Loading segmentation..."});
-  segS=await ort.InferenceSession.create(cfg.SEG_URL,{executionProviders:["wasm"]});
-}
-async function yolo(bmp,W,H){
-  const S=cfg.YOLO_SIZE,sc0=Math.min(S/W,S/H),nw=Math.round(W*sc0),nh=Math.round(H*sc0);
-  const px=Math.floor((S-nw)/2),py=Math.floor((S-nh)/2);
-  if(!yc){yc=new OffscreenCanvas(S,S);yx=yc.getContext("2d",{willReadFrequently:true});yIn=new Float32Array(3*S*S);}
-  yx.fillStyle="rgb(114,114,114)";yx.fillRect(0,0,S,S);yx.drawImage(bmp,px,py,nw,nh);
-  const d=yx.getImageData(0,0,S,S).data,n=S*S;
-  for(let i=0;i<n;i++){yIn[i]=d[4*i]/255;yIn[n+i]=d[4*i+1]/255;yIn[2*n+i]=d[4*i+2]/255;}
-  const out=await yoloS.run({[yoloS.inputNames[0]]:new ort.Tensor("float32",yIn,[1,3,S,S])});
-  const t=out[yoloS.outputNames[0]],dm=t.dims,v=t.data;
-  if(dm.length!==3)throw new Error("Bad YOLO output shape");
-  const tr=dm[1]===84,cnt=tr?dm[2]:dm[1];
-  if(!tr&&dm[2]!==84)throw new Error("Unexpected YOLO output "+dm.join("x"));
-  const val=(a,f)=>tr?v[f*cnt+a]:v[a*84+f];
-  const c=[];
-  for(let i=0;i<cnt;i++){
-    let bs=0,bc=0;
-    for(let k=0;k<80;k++){const s=val(i,k+4);if(s>bs){bs=s;bc=k;}}
-    if(!(bs>=cfg.CONF))continue;
-    const cx=val(i,0),cy=val(i,1),w=val(i,2),h=val(i,3);
-    const x1=Math.max(0,(cx-w/2-px)/sc0),y1=Math.max(0,(cy-h/2-py)/sc0),x2=Math.min(W,(cx+w/2-px)/sc0),y2=Math.min(H,(cy+h/2-py)/sc0);
-    if(x2>x1&&y2>y1)c.push({x1,y1,x2,y2,score:bs,cls:bc});
-  }
-  c.sort((a,b)=>b.score-a.score);
-  const kept=[];
-  for(const d2 of c){if(kept.every(k=>iou(d2,k)<cfg.IOU))kept.push(d2);if(kept.length>=30)break;}
-  return kept;
-}
-async function seg(bmp){
-  const SW=cfg.SEG_W,SH=cfg.SEG_H,n=SW*SH;
-  if(!sc){sc=new OffscreenCanvas(SW,SH);sx=sc.getContext("2d",{willReadFrequently:true});}
-  sx.drawImage(bmp,0,0,SW,SH);
-  const p=sx.getImageData(0,0,SW,SH).data,a=new Float32Array(3*n);
-  for(let i=0;i<n;i++){a[i]=(p[4*i]/255-.485)/.229;a[n+i]=(p[4*i+1]/255-.456)/.224;a[2*n+i]=(p[4*i+2]/255-.406)/.225;}
-  const out=await segS.run({[segS.inputNames[0]]:new ort.Tensor("float32",a,[1,3,SH,SW])});
-  const t=out[segS.outputNames[0]],dm=t.dims;
-  if(dm.length!==4||dm[1]!==150)throw new Error("Unexpected segmentation output "+dm.join("x"));
-  const C=dm[1],h=dm[2],w=dm[3],hw=h*w,d=t.data,free=new Uint8Array(hw);
-  for(let i=0;i<hw;i++){let b=-1e30,bi=0;for(let c=0;c<C;c++){const x=d[c*hw+i];if(x>b){b=x;bi=c;}}free[i]=walk.has(bi)?1:0;}
-  return{free,w,h};
-}
-self.onmessage=async e=>{
-  const m=e.data;
-  try{
-    if(m.type==="init"){await init(m);self.postMessage({id:m.id});}
-    else if(m.type==="infer"){
-      const dets=await yolo(m.bitmap,m.W,m.H);
-      const s=await seg(m.bitmap);
-      m.bitmap.close();
-      self.postMessage({id:m.id,dets,free:s.free,w:s.w,h:s.h},[s.free.buffer]);
-    }
-  }catch(err){self.postMessage({id:m.id,error:String(err&&err.message||err)});}
-};
-</script>
+<p>Route: forward, turn left and drive, then reverse (metres)<br>
+  Forward <input id="d1" type="number" value="1" min="0" step="0.1" style="width:55px">
+  Left <input id="d2" type="number" value="2" min="0" step="0.1" style="width:55px">
+  Reverse <input id="d3" type="number" value="1" min="0" step="0.1" style="width:55px"><br>
+  Seconds for 1 m: <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px">
+  Seconds for 90&deg; turn: <input id="per90" type="number" value="0.8" min="0.1" step="0.05" style="width:55px"><br>
+  <button id="route">Run route</button></p>
 
-<script>
-"use strict";
-const $=id=>document.getElementById(id);
-const CFG={
-  SERVICE:"6e400001-b5a3-f393-e0a9-e50e24dcca9e",
-  CHAR:"6e400002-b5a3-f393-e0a9-e50e24dcca9e",
-  YOLO_URL:"https://raw.githubusercontent.com/4ps21ec133-sketch/self_driving/main/yolov8n.onnx",
-  SEG_URL:"https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/main/onnx/model_quantized.onnx",
-  ORT:"https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/",
-  YOLO_SIZE:640, SEG_W:384, SEG_H:224, CONF:0.25, IOU:0.45,
-  CAM_H:0.50, TILT_DEG:15, VFOV_DEG:45, CORRIDOR:1.29,
-  AUTO_TILT:true,                 // read camera tilt from the phone's motion sensor
-  DETECT_W:1.70,                  // wider "must be clear" strip than the drawn 1.29 m corridor
-  Z1:3, Z2:6, Z3:10,
-  STOP_MARGIN:1.0,
-  STOP_MIDDLE:false,              // false = middle-zone obstacles are shown but do NOT stop the robot
-  STOP_FAR:false,                 // false = far-zone obstacles are shown but do NOT stop the robot
-  FREE_MIN_Z:[0.60,0.75,0.80],    // min walkable fraction per zone, else "unknown obstacle"
-  CLEAR_FRAMES:2,                 // consecutive clear frames needed before FORWARD
-  FORWARD_MS:600,                 // FORWARD is valid only this long after a fresh clear result
-  SETTLE_MS:250,                  // wait after a move before taking the next picture
-  MAX_AGE:800, HB:250
-};
-try{const v=parseFloat(localStorage.getItem("vfov"));if(v>=25&&v<=80)CFG.VFOV_DEG=v;}catch(e){}
-// ADE20K ids treated as drivable: floor, road, grass, sidewalk, earth, rug, field, sand, path, runway, dirt track
-const WALK=[3,6,9,11,13,28,29,46,52,54,91];
-const COCO=["person","bicycle","car","motorcycle","airplane","bus","train","truck","boat","traffic light","fire hydrant","stop sign","parking meter","bench","bird","cat","dog","horse","sheep","cow","elephant","bear","zebra","giraffe","backpack","umbrella","handbag","tie","suitcase","frisbee","skis","snowboard","sports ball","kite","baseball bat","baseball glove","skateboard","surfboard","tennis racket","bottle","wine glass","cup","fork","knife","spoon","bowl","banana","apple","sandwich","orange","broccoli","carrot","hot dog","pizza","donut","cake","chair","couch","potted plant","bed","dining table","toilet","tv","laptop","mouse","remote","keyboard","cell phone","microwave","oven","toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear","hair drier","toothbrush"];
+<label><input type="checkbox" id="dry"> Test mode (do not move)</label>
+<label>Clear road needed (%): <span id="nv"></span><br><input type="range" id="need" min="20" max="90" step="5" value="50"></label>
+<label>Floor colour tolerance: <span id="tv"></span><br><input type="range" id="tol" min="1.5" max="6" step="0.25" value="3"></label>
 
-// ---------- state ----------
-let worker=null,rpc=new Map(),rid=0;
-let stream=null,track=null;
-let camOK=false,aiOK=false,starting=false,lastVF=0,lastT=-1;
-let W=640,H=360,G=null,MAP=null,wakeLock=null,tiltEst=null;
-let mode="REMOTE";                 // REMOTE | AUTO | ESTOP
-let chr=null,bleDev=null,q=[],writing=false,lastCmd=null,lastWrite=0,lastSent="--",lastEstop=0;
-let last=null,clearStreak=0,fps=0,logLines=[];
-const frame=document.createElement("canvas"),fctx=frame.getContext("2d",{willReadFrequently:true});
-const mcv=document.createElement("canvas"),mctx=mcv.getContext("2d");
-const ov=$("ov"),ctx=ov.getContext("2d"),video=$("video");
+<label>Edge limit (higher = ignore more lines): <span id="ev"></span><br><input type="range" id="edge" min="1" max="3" step="0.25" value="1.5"></label>
 
-function log(m){const t=new Date().toLocaleTimeString();logLines.push(t+" "+m);if(logLines.length>40)logLines.shift();$("log").textContent=logLines.join("\n");$("log").scrollTop=1e6;}
-function setT(id,txt,cls){const e=$(id);if(e.textContent!==txt)e.textContent=txt;e.className=cls||"";}
-window.addEventListener("error",e=>log("JS ERROR: "+e.message));
-window.addEventListener("unhandledrejection",e=>log("ERROR: "+(e.reason&&e.reason.message||e.reason)));
-log("Script loaded");
+<script type="module">
+const SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const CHAR    = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const W = 160, H = 120;
 
-// camera tilt from the phone's accelerometer (back camera axis = -z of the device)
-window.addEventListener("devicemotion",e=>{
-  const a=e.accelerationIncludingGravity;if(!a||a.x==null||a.z==null)return;
-  const n=Math.hypot(a.x,a.y,a.z);if(!(n>5))return;
-  const t=Math.asin(Math.max(-1,Math.min(1,a.z/n)))*180/Math.PI;
-  tiltEst=tiltEst===null?t:tiltEst*0.9+t*0.1;
-});
-function sensorTiltOK(){return CFG.AUTO_TILT&&tiltEst!==null&&tiltEst>=-10&&tiltEst<=70;}
-function applyTilt(){
-  if(!G||!sensorTiltOK())return;
-  const t=tiltEst*Math.PI/180;
-  if(Math.abs(t-G.tilt)>0.0087){G.tilt=t;MAP=null;}
+const $ = id => document.getElementById(id);
+const video = $("video");
+const ctx = $("view").getContext("2d", { willReadFrequently: true });
+
+let characteristic = null, floor = null, pixels = null;
+let running = false, held = null;
+let state = { turning: null, reverseUntil: 0 };
+
+for (const [s, o] of [["need","nv"],["tol","tv"],["edge","ev"]]) {
+  const show = () => $(o).textContent = $(s).value;
+  $(s).oninput = show; show();
 }
-
-// ---------- geometry (flat-ground pinhole model) ----------
-function geo(w,h){return{w,h,fy:(h/2)/Math.tan(CFG.VFOV_DEG*Math.PI/360),tilt:CFG.TILT_DEG*Math.PI/180};}
-function distAtRow(y){const a=G.tilt+Math.atan((y-G.h/2)/G.fy);return a>0.01?CFG.CAM_H/Math.tan(a):Infinity;}
-function rowAtDist(d){const y=G.h/2+G.fy*Math.tan(Math.atan(CFG.CAM_H/d)-G.tilt);return Math.max(0,Math.min(G.h,y));}
-function halfW(d){return G.fy*(CFG.CORRIDOR/2)/d;}
-function halfWD(d){return G.fy*(CFG.DETECT_W/2)/d;}
-function zoneOf(d){return d<CFG.Z1?0:d<CFG.Z2?1:d<CFG.Z3?2:-1;}
-function buildMap(mw,mh){
-  const zone=new Int8Array(mw*mh).fill(-1),tot=[0,0,0];
-  for(let y=0;y<mh;y++){
-    const py=(y+.5)/mh*H,d=distAtRow(py),z=zoneOf(d);if(z<0)continue;
-    const hw=halfWD(d);
-    for(let x=0;x<mw;x++){const px=(x+.5)/mw*W;if(Math.abs(px-W/2)<=hw){zone[y*mw+x]=z;tot[z]++;}}
-  }
-  return{zone,tot,mw,mh,W,H};
-}
+const status = text => $("status").textContent = text;
+const ready = () => $("start").disabled = !(floor && (characteristic || $("dry").checked));
 
 // ---------- BLE ----------
-const OK_CMD=new Set(["CAM","REMOTE","FORWARD","STOP"]);   // the only commands this page may send
-async function connectBLE(){
-  try{
-    if(!window.isSecureContext||!navigator.bluetooth)throw new Error("Web Bluetooth needs HTTPS + Android Chrome");
-    setT("sBle","Searching...","warn");
-    const dev=await navigator.bluetooth.requestDevice({
-      filters:[{namePrefix:"AI_ROBOT"},{services:[CFG.SERVICE]}],optionalServices:[CFG.SERVICE]});
-    bleDev=dev;
-    dev.addEventListener("gattserverdisconnected",()=>{chr=null;q=[];if(mode!=="REMOTE")mode="REMOTE";lastCmd=null;log("BLE disconnected - ESP32 stops by itself");});
-    const srv=await dev.gatt.connect();
-    const svc=await srv.getPrimaryService(CFG.SERVICE);
-    chr=await svc.getCharacteristic(CFG.CHAR);
-    mode="REMOTE";lastCmd=null;q=[];
-    log("BLE connected: "+dev.name);
-    enqueue("REMOTE");
-  }catch(e){chr=null;log("BLE failed: "+e.message);}
+let queue = Promise.resolve(), pending = 0, lastCmd = "", lastAt = 0;
+function send(cmd) {
+  if (!characteristic) return;
+  pending++; lastCmd = cmd; lastAt = performance.now();
+  const data = new TextEncoder().encode(cmd);
+  queue = queue.then(() => characteristic?.writeValueWithResponse(data))
+               .catch(e => status("Send failed: " + e.message))
+               .finally(() => pending--);
 }
-function enqueue(c){
-  if(!chr)return;
-  if(!OK_CMD.has(c)){log("Blocked unsupported command "+c+" -> STOP");c="STOP";}
-  if(c!=="CAM"&&c!=="REMOTE")q=q.filter(x=>x==="CAM"||x==="REMOTE");  // drop any older queued motion command
-  q.push(c);pump();
+// Send at once when the command changes, otherwise repeat every 100 ms
+function keep(cmd) {
+  if (pending === 0 && (cmd !== lastCmd || performance.now() - lastAt >= 100)) send(cmd);
 }
-async function pump(){
-  if(writing)return;writing=true;
-  try{
-    while(q.length&&chr){
-      const c=q.shift();
-      const bytes=new TextEncoder().encode(c);
-      await (chr.writeValueWithResponse?chr.writeValueWithResponse(bytes):chr.writeValue(bytes));
-      lastSent=c;lastWrite=Date.now();
+
+$("connect").onclick = async () => {
+  try {
+    const device = await navigator.bluetooth.requestDevice({ filters: [{ name: "AI_ROBOT" }], optionalServices: [SERVICE] });
+    device.addEventListener("gattserverdisconnected", () => {
+      characteristic = null; halt(); ready(); status("Robot disconnected");
+    });
+    const server = await device.gatt.connect();
+    characteristic = await (await server.getPrimaryService(SERVICE)).getCharacteristic(CHAR);
+    status("Robot connected"); ready();
+  } catch (e) { status("Bluetooth: " + e.message); }
+};
+
+// ---------- FLOOR COLOUR ----------
+// Brightness + two colour values for the pixel at index i
+function ycc(p, i) {
+  const r = p[i], g = p[i + 1], b = p[i + 2];
+  return [0.299*r + 0.587*g + 0.114*b, -0.169*r - 0.331*g + 0.5*b, 0.5*r - 0.419*g - 0.081*b];
+}
+
+// Learn from the bottom middle of the picture (must be clear floor)
+function learnFloor(p) {
+  const sum = [0,0,0], sq = [0,0,0]; let n = 0;
+  for (let y = H*0.75|0; y < H; y++)
+    for (let x = W*0.25|0; x < W*0.75; x++) {
+      ycc(p, (y*W + x)*4).forEach((v, k) => { sum[k] += v; sq[k] += v*v; });
+      n++;
     }
-  }catch(e){log("BLE write failed: "+e.message);chr=null;q=[];mode="REMOTE";lastCmd=null;}
-  finally{writing=false;}
+  const mean = sum.map(v => v/n);
+  // minimum spread so a very plain floor is not judged too strictly
+  const dev = sq.map((v, k) => Math.max(Math.sqrt(Math.max(0, v/n - mean[k]**2)), [14,5,5][k]));
+  // how strong are the lines that the clear floor already has (grain, noise)?
+  const steps = [];
+  for (let y = H*0.75|0; y < H; y++)
+    for (let x = W*0.25|0; x < W*0.75; x++) steps.push(step(p, x, y));
+  steps.sort((a, b) => a - b);
+  return { mean, dev, grain: steps[steps.length*0.98|0] };
 }
 
-// ---------- modes ----------
-function emergencyStop(){
-  const now=Date.now();
-  mode="ESTOP";clearStreak=0;q=[];lastCmd="STOP";
-  enqueue("CAM");enqueue("STOP");
-  if(now-lastEstop>500)log("EMERGENCY STOP");
-  lastEstop=now;
+// ---------- EDGES ----------
+// Brightness change between a pixel and the one 2 rows above it
+function step(p, x, y) {
+  const i = (y*W + x)*4, j = i - 2*W*4;
+  return Math.abs(0.299*(p[i] - p[j]) + 0.587*(p[i+1] - p[j+1]) + 0.114*(p[i+2] - p[j+2]));
 }
-function goAuto(){
-  if(!chr){log("Connect ESP32 first");return;}
-  if(!camOK||!aiOK){log("Start camera and wait for AI first");return;}
-  mode="AUTO";clearStreak=0;q=[];lastCmd="STOP";
-  enqueue("CAM");enqueue("STOP");log("AUTONOMOUS mode (FORWARD / STOP only)");
-}
-function goRemote(){
-  mode="REMOTE";clearStreak=0;q=[];lastCmd=null;
-  if(chr)enqueue("REMOTE");log("REMOTE mode (physical remote)");
-}
-// The ONLY autonomous decision output: FORWARD or STOP (null = not autonomous)
-function desired(){
-  if(mode==="ESTOP")return"STOP";
-  if(mode!=="AUTO")return null;
-  const r=last,age=r?Date.now()-r.t:1e9;
-  if(!r||!r.valid||r.decision!=="FORWARD")return"STOP";          // no valid data / near blocked
-  if(age>CFG.FORWARD_MS||age>CFG.MAX_AGE)return"STOP";           // data outdated
-  if(!cameraHealthy())return"STOP";                              // camera problem
-  if(clearStreak<CFG.CLEAR_FRAMES)return"STOP";                  // not yet confirmed clear
-  return"FORWARD";
+// A real boundary is wide: at least 2 of 3 neighbouring points must see it
+function isEdge(p, x, y, limit) {
+  return (step(p, x-2, y) > limit) + (step(p, x, y) > limit) + (step(p, x+2, y) > limit) >= 2;
 }
 
-// ---------- AI worker ----------
-function failAll(err){for(const [id,p] of rpc){clearTimeout(p.t);p.rej(err);}rpc.clear();}
-function startWorker(){
-  if(worker){try{worker.terminate();}catch(e){}worker=null;}
-  const url=URL.createObjectURL(new Blob([$("wk").textContent],{type:"text/javascript"}));
-  worker=new Worker(url,{type:"module"});
-  worker.onmessage=e=>{
-    const d=e.data;
-    if(d.progress){setT("sAI",d.progress,"warn");return;}
-    const p=rpc.get(d.id);if(!p)return;
-    rpc.delete(d.id);clearTimeout(p.t);
-    if(d.error)p.rej(new Error(d.error));else p.res(d);
-  };
-  worker.onerror=e=>{
-    log("Worker error: "+(e.message||"failed to start (check internet / CDN access)"));
-    aiOK=false;setT("sAI","Failed","bad");failAll(new Error("AI worker error"));
-  };
-}
-function call(msg,transfer,ms){
-  return new Promise((res,rej)=>{
-    if(!worker){rej(new Error("AI worker not running"));return;}
-    const id=++rid;
-    const t=setTimeout(()=>{rpc.delete(id);rej(new Error("AI timeout"));},ms);
-    rpc.set(id,{res,rej,t});
-    worker.postMessage(Object.assign({id},msg),transfer||[]);
-  });
-}
-async function loadModels(){
-  setT("sAI","Starting AI...","warn");
-  startWorker();
-  await call({type:"init",cfg:{ORT:CFG.ORT,YOLO_URL:CFG.YOLO_URL,SEG_URL:CFG.SEG_URL,YOLO_SIZE:CFG.YOLO_SIZE,
-    SEG_W:CFG.SEG_W,SEG_H:CFG.SEG_H,CONF:CFG.CONF,IOU:CFG.IOU,WALK:WALK}},null,240000);
-  aiOK=true;log("Models loaded (background worker)");
+function isFloor(p, i, f, tol) {
+  const r = p[i], g = p[i + 1], b = p[i + 2];
+  const y = 0.299*r + 0.587*g + 0.114*b;
+  const cb = -0.169*r - 0.331*g + 0.5*b;
+  const cr = 0.5*r - 0.419*g - 0.081*b;
+  return Math.abs(y - f.mean[0])  < f.dev[0]*tol*1.5 &&   // allow for shadows
+         Math.abs(cb - f.mean[1]) < f.dev[1]*tol &&
+         Math.abs(cr - f.mean[2]) < f.dev[2]*tol;
 }
 
-// ---------- camera ----------
-function cameraHealthy(){
-  return camOK&&track&&track.readyState==="live"&&!track.muted&&Date.now()-lastVF<1500;
-}
-function watchFrames(){
-  lastVF=Date.now();
-  if(video.requestVideoFrameCallback){
-    const cb=()=>{lastVF=Date.now();video.requestVideoFrameCallback(cb);};
-    video.requestVideoFrameCallback(cb);
-  }else setInterval(()=>{if(video.currentTime!==lastT){lastT=video.currentTime;lastVF=Date.now();}},200);
-}
-async function startCamera(){
-  if(starting||(camOK&&aiOK))return;starting=true;$("startBtn").disabled=true;
-  try{
-    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error("Camera needs HTTPS");
-    if(!stream){
-      stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:640},height:{ideal:360}}});
-      video.srcObject=stream;await video.play();
-      track=stream.getVideoTracks()[0];
-      track.onended=()=>{camOK=false;log("Camera track ended");};
-      track.onmute=()=>log("Camera track muted");
-      const vw=video.videoWidth,vh=video.videoHeight;
-      if(!vw||!vh)throw new Error("Camera gave no video size");
-      W=640;H=Math.round(640*vh/vw/2)*2;
-      frame.width=ov.width=W;frame.height=ov.height=H;
-      $("view").style.aspectRatio=W+"/"+H;
-      G=geo(W,H);MAP=null;watchFrames();
-    }
-    camOK=true;log("Camera "+W+"x"+H);
-    try{wakeLock=await navigator.wakeLock.request("screen");}catch(e){log("Wake lock unavailable");}
-    if(!aiOK)await loadModels();
-  }catch(e){log("Start failed: "+e.message);setT("sAI","Failed","bad");}
-  finally{starting=false;$("startBtn").disabled=false;}
-}
-
-// ---------- FOV calibration: one object on the floor, centred, 3 m from the camera ----------
-function calibrate(){
-  if(!G||!last||!last.dets||!last.dets.length){log("Calibrate: no object detected. Put a box on the floor 3 m ahead, centred, wait for AI, tap again");return;}
-  let best=null,ba=0;
-  for(const d of last.dets){
-    const cx=(d.x1+d.x2)/2;if(Math.abs(cx-W/2)>W*0.25)continue;
-    const a=(d.x2-d.x1)*(d.y2-d.y1);if(a>ba){ba=a;best=d;}
-  }
-  if(!best){log("Calibrate: no object near the image centre");return;}
-  const alpha=Math.atan(CFG.CAM_H/3),den=Math.tan(alpha-G.tilt),num=best.y2-H/2;
-  if(Math.abs(den)<0.01||num/den<=0){log("Calibrate failed: box bottom edge does not fit 3 m with this tilt");return;}
-  const fy=num/den,v=2*Math.atan((H/2)/fy)*180/Math.PI;
-  if(!(v>=25&&v<=80)){log("Calibrate failed: result "+v.toFixed(1)+" deg is out of range");return;}
-  CFG.VFOV_DEG=v;try{localStorage.setItem("vfov",String(v));}catch(e){}
-  const t=G.tilt;G=geo(W,H);G.tilt=t;MAP=null;
-  log("Calibrated: vertical FOV "+v.toFixed(1)+" deg (saved)");
-}
-
-// ---------- lane edges (DISPLAY ONLY - never used for commands) ----------
-function laneEdges(seg){
-  const L=[],R=[],cx=seg.w>>1,y0=Math.floor(rowAtDist(CFG.Z3)/H*seg.h);
-  let both=0,hasL=0,hasR=0;
-  for(let y=seg.h-1;y>=y0;y-=2){
-    const row=y*seg.w;if(!seg.free[row+cx])continue;
-    let l=cx,r=cx;while(l>0&&seg.free[row+l-1])l--;while(r<seg.w-1&&seg.free[row+r+1])r++;
-    const py=(y+.5)/seg.h*H,lx=l/seg.w*W,rx=(r+1)/seg.w*W,hl=l>0,hr=r<seg.w-1;
-    L.push({x:lx,y:py,hit:hl});R.push({x:rx,y:py,hit:hr});
-    if(hl)hasL++;if(hr)hasR++;
-    if(hl&&hr)both++;
-  }
-  const st=both>=3?"BOTH EDGES":hasL>=3?"LEFT EDGE":hasR>=3?"RIGHT EDGE":"NONE";
-  return{L,R,status:st};
-}
-
-// ---------- decision: FORWARD or STOP only ----------
-function analyze(dets,seg){
-  applyTilt();
-  if(!MAP||MAP.W!==W||MAP.H!==H||MAP.mw!==seg.w||MAP.mh!==seg.h)MAP=buildMap(seg.w,seg.h);
-  const fc=[0,0,0];
-  for(let i=0;i<seg.free.length;i++){const z=MAP.zone[i];if(z>=0&&seg.free[i])fc[z]++;}
-  const ratio=fc.map((f,z)=>MAP.tot[z]>=8?f/MAP.tot[z]:null);
-  const objN=[0,0,0],objB=[0,0,0];let nearBlock=Infinity;
-  for(const d of dets){
-    const dist=distAtRow(Math.min(d.y2,H));d.dist=dist;d.blk=false;
-    const z=zoneOf(dist);if(z>=0)objN[z]++;
-    const dd=isFinite(dist)?dist:CFG.Z3-0.01,hw=halfWD(dd);
-    if(d.x2>W/2-hw&&d.x1<W/2+hw){
-      const zb=dd<CFG.Z1?0:dd<CFG.Z2+CFG.STOP_MARGIN?1:dd<CFG.Z3?2:-1;
-      if(zb>=0){
-        objB[zb]++;
-        const stops=zb===0||(zb===1&&CFG.STOP_MIDDLE)||(zb===2&&CFG.STOP_FAR);
-        if(stops){d.blk=true;if(dd<nearBlock)nearBlock=dd;}
+// Walk up each column until 3 non-floor pixels in a row, or an edge
+function roadClear(p, f, tol, edgeGain) {
+  const limit = Math.max(8, f.grain*edgeGain);
+  const bottom = H - 2, top = H*0.45|0;
+  const columns = [];
+  const zones = [0,1,2].map(z => {
+    const values = [];
+    for (let i = 0; i < 12; i++) {
+      const x = ((z + (i + 0.5)/12) * W/3) | 0;
+      let y = bottom, miss = 0;
+      let edgeAt = 0;
+      while (y > top && miss < 3) {
+        if (isEdge(p, x, y, limit)) { edgeAt = y; break; }
+        miss = isFloor(p, (y--*W + x)*4, f, tol) ? 0 : miss + 1;
       }
+      const free = edgeAt ? bottom - edgeAt : bottom - y - (miss === 3 ? 3 : 0);
+      const clear = Math.max(0, Math.min(1, free / (bottom - top)));
+      values.push(clear); columns.push({ x, clear });
     }
-  }
-  const blocked=[0,1,2].map(z=>objB[z]>0||(ratio[z]!==null&&ratio[z]<CFG.FREE_MIN_Z[z]));
-  let decision="STOP",reason,valid=true;
-  if(!seg.free||!seg.free.length||ratio[0]===null){valid=false;reason="Path/free space not detected - STOP";}
-  else if(blocked[0])reason="Near zone blocked - STOP";
-  else if(CFG.STOP_MIDDLE&&blocked[1])reason="Middle zone blocked - STOP";
-  else if(CFG.STOP_FAR&&blocked[2])reason="Far zone blocked - STOP";
-  else{decision="FORWARD";reason="Near zone clear"+((blocked[1]||blocked[2])?" (middle/far obstacle shown only)":"");}
-  return{valid,decision,reason,ratio,objN,blocked,dets,seg,lane:laneEdges(seg),nearBlock,t:Date.now()};
+    values.sort((a, b) => a - b);
+    return Math.round(values[2]*100);          // cautious: 3rd worst of 12 columns
+  });
+  return { zones, columns };
 }
 
-// ---------- drawing / UI ----------
-function draw(r){
-  ctx.clearRect(0,0,W,H);
-  const s=r.seg;
-  if(mcv.width!==s.w||mcv.height!==s.h){mcv.width=s.w;mcv.height=s.h;}
-  const img=mctx.createImageData(s.w,s.h);
-  for(let i=0;i<s.free.length;i++){const f=s.free[i];img.data[4*i]=f?0:255;img.data[4*i+1]=f?255:0;img.data[4*i+2]=0;img.data[4*i+3]=f?35:30;}
-  mctx.putImageData(img,0,0);ctx.drawImage(mcv,0,0,W,H);
-  const bounds=[0,CFG.Z1,CFG.Z2,CFG.Z3],dB=Math.max(0.01,distAtRow(H));
-  ctx.font="bold "+Math.round(W/45)+"px Arial";
-  for(let z=0;z<3;z++){
-    const lo=Math.max(bounds[z],dB),hi=bounds[z+1];
-    const yl=rowAtDist(lo),yh=rowAtDist(hi),wl=halfW(lo),wh=halfW(hi);
-    ctx.beginPath();ctx.moveTo(W/2-wl,yl);ctx.lineTo(W/2+wl,yl);ctx.lineTo(W/2+wh,yh);ctx.lineTo(W/2-wh,yh);ctx.closePath();
-    ctx.fillStyle=r.blocked[z]?"rgba(255,60,60,.28)":"rgba(0,230,118,.14)";ctx.fill();
-    ctx.strokeStyle="#fff";ctx.lineWidth=1;ctx.stroke();
-    ctx.fillStyle="#fff";ctx.fillText(["0-3m","3-6m","6-10m"][z],W/2-wh+4,yh+Math.round(W/40));
-  }
-  ctx.lineWidth=3;
-  for(const [E,c] of [[r.lane.L,"#00e5ff"],[r.lane.R,"#ff9100"]]){
-    ctx.strokeStyle=c;ctx.beginPath();let st=false;
-    for(const p of E){if(!p.hit){st=false;continue;}if(!st){ctx.moveTo(p.x,p.y);st=true;}else ctx.lineTo(p.x,p.y);}
-    ctx.stroke();
-  }
-  ctx.lineWidth=2;
-  for(const d of r.dets){
-    ctx.strokeStyle=d.blk?"#ff1744":"#00d9ff";ctx.strokeRect(d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
-    ctx.fillStyle=ctx.strokeStyle;
-    ctx.fillText(d.name+" "+Math.round(d.score*100)+"% "+(isFinite(d.dist)?d.dist.toFixed(1)+"m":""),d.x1,Math.max(14,d.y1-4));
-  }
-}
-function ui(){
-  const cmd=desired()||(mode==="REMOTE"?"REMOTE":"STOP");
-  setT("cmd",cmd,cmd==="FORWARD"?"ok":cmd==="STOP"?"bad":"warn");
-  setT("reason",last?last.reason+(last.valid?"":" (invalid)"):"Idle");
-  setT("sCam",!camOK?"Off":cameraHealthy()?"OK "+W+"x"+H:"STALLED",cameraHealthy()?"ok":camOK?"bad":"");
-  if(aiOK){const age=last?Date.now()-last.t:99999;setT("sAI",age>CFG.MAX_AGE?"STALE "+(age/1000).toFixed(1)+"s":"OK "+fps.toFixed(1)+" fps",age>CFG.MAX_AGE?"bad":"ok");}
-  setT("sBle",chr?"Connected":"Disconnected",chr?"ok":"bad");
-  setT("sMode",mode==="AUTO"?"AUTONOMOUS":mode==="ESTOP"?"E-STOP":"REMOTE",mode==="AUTO"?"ok":mode==="ESTOP"?"bad":"warn");
-  setT("sSent",lastSent);
-  if(G)setT("sTilt",(G.tilt*180/Math.PI).toFixed(1)+"\u00b0 "+(sensorTiltOK()?"(sensor)":"(config)"));
-  if(last){
-    setT("sObs",last.nearBlock!==undefined&&isFinite(last.nearBlock)?last.nearBlock.toFixed(1)+" m":"none");
-    setT("sLane",last.lane?last.lane.status:"--");
-    for(let z=0;z<3;z++){
-      setT("o"+z,String(last.objN[z]));
-      setT("f"+z,last.ratio[z]===null?"--":Math.round(last.ratio[z]*100)+"%");
-      setT("b"+z,last.blocked[z]?"BLOCKED":"clear",last.blocked[z]?"bad":"ok");
-    }
-  }
+// ---------- DECISION ----------
+function decide([left, centre, right], need, s, now) {
+  if (now < s.reverseUntil) return "REVERSE";
+  if (centre >= need + (s.turning ? 10 : 0)) { s.turning = null; return "FORWARD"; }
+  if (s.turning) return s.turning;             // keep the same side until clear
+  s.turning = left >= right ? "LEFT" : "RIGHT";
+  if (left < need && right < need && centre < need) { s.reverseUntil = now + 400; return "REVERSE"; }
+  return s.turning;
 }
 
-// ---------- main AI loop ----------
-async function loop(){
-  for(;;){
-    if(!camOK||!aiOK){await new Promise(r=>setTimeout(r,200));continue;}
-    if(mode==="AUTO"&&last&&last.valid&&last.decision==="FORWARD"){
-      const w=last.t+CFG.FORWARD_MS+CFG.SETTLE_MS-Date.now();
-      if(w>0)await new Promise(r=>setTimeout(r,w));
-    }
-    const t0=performance.now();
-    try{
-      if(!cameraHealthy())throw new Error("Camera stopped or frozen");
-      fctx.drawImage(video,0,0,W,H);
-      const bmp=await createImageBitmap(frame);
-      const res=await call({type:"infer",bitmap:bmp,W:W,H:H},[bmp],20000);
-      if(!res||!Array.isArray(res.dets)||!res.free||!res.w||!res.h||res.free.length!==res.w*res.h)throw new Error("Invalid AI output");
-      const dets=res.dets.map(d=>({x1:d.x1,y1:d.y1,x2:d.x2,y2:d.y2,score:d.score,name:COCO[d.cls]||"object"}));
-      const seg={free:res.free,w:res.w,h:res.h};
-      last=analyze(dets,seg);draw(last);
-    }catch(e){
-      last={valid:false,decision:"STOP",reason:"AI/camera error: "+e.message+" - STOP",t:Date.now(),
-        ratio:[null,null,null],objN:[0,0,0],blocked:[true,true,true],dets:[],seg:null,
-        lane:{status:"--"},nearBlock:Infinity};
-      log(last.reason);
-      await new Promise(r=>setTimeout(r,300));
-    }
-    clearStreak=(last.valid&&last.decision==="FORWARD")?clearStreak+1:0;
-    fps=1000/Math.max(1,performance.now()-t0);
-    await new Promise(r=>setTimeout(r,0));
+// ---------- ROUTE (timed: the phone cannot measure distance) ----------
+let route = null;
+
+function routeStep(centre, need, now) {
+  const part = route.steps[route.i];
+  const dt = Math.min(now - route.last, 100);
+  route.last = now;
+  // pause (and stop the clock) if something is ahead while driving forward
+  if (part.cmd === "FORWARD" && centre < need) { status("Route paused: path blocked"); return "STOP"; }
+  route.done += dt;
+  status("Route step " + (route.i + 1) + " of " + route.steps.length + ": " + part.cmd);
+  if (route.done >= part.ms) {
+    route.i++; route.done = 0;
+    if (route.i === route.steps.length) { halt(); status("Route finished"); return "STOP"; }
   }
+  return part.cmd;
 }
 
-// ---------- command scheduler: send on change + heartbeat ----------
-setInterval(()=>{
-  const want=desired();
-  if(want&&chr){
-    const now=Date.now();
-    if(want!==lastCmd||now-lastWrite>=CFG.HB){
-      if(want!==lastCmd)log("CMD "+want+(last?" - "+last.reason:""));
-      lastCmd=want;lastWrite=now;enqueue(want);
-    }
-  }
-  ui();
-},100);
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&mode==="AUTO"){emergencyStop();log("Page hidden - stopped");}});
+function startRoute() {
+  if (!floor) return status("Press Learn floor first");
+  if (!characteristic && !$("dry").checked) return status("Connect the robot first");
+  halt();
+  const perM = $("perM").value * 1000, per90 = $("per90").value * 1000;
+  const wait = { cmd: "STOP", ms: 500 };
+  route = { i: 0, done: 0, last: performance.now(), steps: [
+    { cmd: "FORWARD", ms: $("d1").value * perM }, wait,
+    { cmd: "LEFT",    ms: per90 }, wait,
+    { cmd: "FORWARD", ms: $("d2").value * perM }, wait,
+    { cmd: "REVERSE", ms: $("d3").value * perM }
+  ]};
+  send("CAM");
+}
 
-// ---------- buttons ----------
-function bind(id,name,fn){$(id).addEventListener("click",()=>{log("Button: "+name);fn();});}
-bind("startBtn","START CAMERA",startCamera);
-bind("connectBtn","CONNECT ESP32",connectBLE);
-bind("autoBtn","AUTONOMOUS MODE",goAuto);
-bind("remoteBtn","REMOTE MODE",goRemote);
-bind("calBtn","CALIBRATE FOV",calibrate);
-$("estop").addEventListener("pointerdown",emergencyStop);
-$("estop").addEventListener("click",emergencyStop);
-loop();
-log("Ready. Serve over HTTPS. Order: START CAMERA, CONNECT ESP32, AUTONOMOUS MODE.");
+// ---------- ONE CAMERA FRAME ----------
+function frame() {
+  video.requestVideoFrameCallback(frame);
+  const t0 = performance.now();
+  ctx.drawImage(video, 0, 0, W, H);
+  pixels = ctx.getImageData(0, 0, W, H).data;
+
+  let action = held ?? "STOP";
+  if (floor) {
+    const need = +$("need").value;
+    const road = roadClear(pixels, floor, +$("tol").value, +$("edge").value);
+    if (running && !held) action = decide(road.zones, need, state, t0);
+    if (route && !held) action = routeStep(road.zones[1], need, t0);
+
+    ctx.fillStyle = "#0f6";
+    for (const c of road.columns) ctx.fillRect(c.x, H - 2 - c.clear*H*0.54, 2, c.clear*H*0.54);
+    ["zl","zc","zr"].forEach((id, i) => {
+      $(id).textContent = ["L ","C ","R "][i] + road.zones[i] + "%";
+      $(id).style.background = road.zones[i] >= need ? "#2e7d32" : "#c62828";
+    });
+  }
+  if ((running || held || route) && !$("dry").checked) keep(action);
+  $("action").textContent = action;
+  if (running) status("Autonomous: " + (performance.now() - t0).toFixed(1) + " ms per frame");
+}
+
+// ---------- BUTTONS ----------
+function halt() {
+  running = false; held = null; route = null;
+  state = { turning: null, reverseUntil: 0 };
+  send("REMOTE");                              // firmware stops the motors
+}
+
+$("learn").onclick = () => {
+  if (!pixels) return;
+  halt(); floor = learnFloor(pixels); ready(); status("Floor learned");
+};
+$("route").onclick = startRoute;
+$("start").onclick = () => { route = null; held = null; running = true; send("CAM"); };
+$("stop").onclick = () => { halt(); status("Stopped"); };
+$("dry").onchange = () => { halt(); ready(); };
+
+for (const button of document.querySelectorAll(".pad button")) {
+  button.onpointerdown = e => {
+    button.setPointerCapture(e.pointerId);
+    running = false; route = null; send("CAM"); held = button.dataset.cmd;
+  };
+  button.onpointerup = button.onpointercancel = () => { if (held) halt(); };
+  button.oncontextmenu = e => e.preventDefault();
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) halt(); });
+
+// ---------- CAMERA ----------
+try {
+  video.srcObject = await navigator.mediaDevices.getUserMedia(
+    { video: { facingMode: "environment", width: 640, height: 480, frameRate: { ideal: 60 } } });
+  await video.play();
+  video.requestVideoFrameCallback(frame);
+  status("Point at clear floor, then press Learn floor");
+} catch (e) { status("Camera: " + e.message); }
 </script>
-<div class="small" style="text-align:center;margin:10px">— end of page —</div>
-</body></html>
+</body>
+</html>
