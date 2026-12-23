@@ -38,18 +38,11 @@
   <button data-cmd="RIGHT">Right</button>
 </div>
 
-<p>Route: forward, turn left and drive, then reverse (metres)<br>
-  Forward <input id="d1" type="number" value="1" min="0" step="0.1" style="width:55px">
-  Left <input id="d2" type="number" value="2" min="0" step="0.1" style="width:55px">
-  Reverse <input id="d3" type="number" value="1" min="0" step="0.1" style="width:55px"><br>
-  Seconds for 1 m: <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px">
-  Seconds for 90&deg; turn: <input id="per90" type="number" value="0.8" min="0.1" step="0.05" style="width:55px"><br>
-  <button id="route">Run route</button></p>
-<div id="rs" style="font-size:18px;color:#ffd54f;min-height:24px"></div>
-
 <p>GPS route (outdoors). Start point = where the robot is now.<br>
   <textarea id="cmds" rows="3" style="width:90%;max-width:400px;font-size:17px">forward 10, left 10</textarea><br>
   Start direction 0-359 (empty = the way it faces now): <input id="head" type="number" min="0" max="359" style="width:70px"><br>
+  Seconds for 1 m (safety time limit): <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"><br>
+  <label><input type="checkbox" id="steer" checked> Straighten using compass</label>
   <button id="gpsOn">Start GPS + compass</button><button id="gpsRun">Run GPS route</button></p>
 <div id="gi">GPS off</div>
 <div id="gs" style="font-size:18px;color:#ffd54f;min-height:24px"></div>
@@ -189,40 +182,6 @@ function decide([left, centre, right], need, s, now) {
   return s.turning;
 }
 
-// ---------- ROUTE (timed: the phone cannot measure distance) ----------
-let route = null;
-const say = text => { status(text); $("rs").textContent = text; };   // shown under the button
-
-function routeStep(centre, need, now) {
-  const part = route.steps[route.i];
-  const dt = Math.min(now - route.last, 100);
-  route.last = now;
-  // pause (and stop the clock) if something is ahead while driving forward
-  if (part.cmd === "FORWARD" && centre < need) { say("Route paused: path blocked (C " + centre + "%, needs " + need + "%)"); return "STOP"; }
-  route.done += dt;
-  say("Route step " + (route.i + 1) + " of " + route.steps.length + ": " + part.cmd);
-  if (route.done >= part.ms) {
-    route.i++; route.done = 0;
-    if (route.i === route.steps.length) { halt(); say("Route finished"); return "STOP"; }
-  }
-  return part.cmd;
-}
-
-function startRoute() {
-  if (!floor) return say("Press Learn floor first");
-  if (!characteristic && !$("dry").checked) return say("Connect the robot first");
-  halt();
-  const perM = $("perM").value * 1000, per90 = $("per90").value * 1000;
-  const wait = { cmd: "STOP", ms: 500 };
-  route = { i: 0, done: 0, last: performance.now(), steps: [
-    { cmd: "FORWARD", ms: $("d1").value * perM }, wait,
-    { cmd: "LEFT",    ms: per90 }, wait,
-    { cmd: "FORWARD", ms: $("d2").value * perM }, wait,
-    { cmd: "REVERSE", ms: $("d3").value * perM }
-  ]};
-  send("CAM");
-}
-
 // ---------- GPS ROUTE ----------
 let gps = null, fix = null, heading = null, headingAt = 0, sensorsOn = false;
 const tell = text => { status(text); $("gs").textContent = text; };
@@ -249,7 +208,9 @@ function onCompass(e) {
   const a = rad(e.alpha), b = rad(e.beta), g = rad(e.gamma);
   const x = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
   const y = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
-  heading = (deg(Math.atan2(x, y)) + 360) % 360;
+  const h = (deg(Math.atan2(x, y)) + 360) % 360;
+  // smooth out jumps (takes the short way round 0/360)
+  heading = heading === null ? h : (heading + 0.25 * (((h - heading + 540) % 360) - 180) + 360) % 360;
   headingAt = performance.now(); showGps();
 }
 function startSensors() {
@@ -302,7 +263,7 @@ function gpsStep(centre, need, now) {
     tell("Turning to " + part.heading.toFixed(0) + "\u00b0 for " + part.name);
     if (Math.abs(err) < 10) {
       g.ok += dt;
-      if (g.ok > 500) Object.assign(g, { turning: false, start: fix, seen: fix.t, hits: 0, time: 0 });
+      if (g.ok > 500) Object.assign(g, { turning: false, start: fix, seen: fix.t, hits: 0, time: 0, off: 0, tapEnd: 0 });
       return "STOP";
     }
     g.ok = 0; g.turned += dt;
@@ -311,7 +272,15 @@ function gpsStep(centre, need, now) {
   }
 
   if (fix.acc > 15) { tell("Paused: weak GPS"); return "STOP"; }
-  if (Math.abs(err) > 20) { g.turned += dt; return g.turned > 20000 ? abortGps("Stopped: compass unstable") : spin; }
+  if ($("steer").checked) {
+    if (Math.abs(err) > 60) { g.turned += dt; return g.turned > 20000 ? abortGps("Stopped: compass unstable") : spin; }
+    if (now < g.tapEnd) return g.tapSide;
+    g.off = Math.abs(err) > 25 ? g.off + dt : 0;
+    if (g.off > 600 && now > g.tapEnd + 900) {
+      g.tapEnd = now + 120; g.tapSide = spin; g.off = 0;
+      return spin;
+    }
+  }
   if (part.cmd === "FORWARD" && centre < need) { tell("Paused: path blocked"); return "STOP"; }
 
   const way = part.heading + (part.cmd === "REVERSE" ? 180 : 0);
@@ -343,7 +312,6 @@ function frame() {
     const need = +$("need").value;
     const road = roadClear(pixels, floor, +$("tol").value, +$("edge").value);
     if (running && !held) action = decide(road.zones, need, state, t0);
-    if (route && !held) action = routeStep(road.zones[1], need, t0);
     if (gps && !held) action = gpsStep(road.zones[1], need, t0);
 
     ctx.fillStyle = "#0f6";
@@ -353,16 +321,15 @@ function frame() {
       $(id).style.background = road.zones[i] >= need ? "#2e7d32" : "#c62828";
     });
   }
-  if ((running || held || route || gps) && !$("dry").checked) keep(action);
+  if ((running || held || gps) && !$("dry").checked) keep(action);
   $("action").textContent = action;
   if (running) status("Autonomous: " + (performance.now() - t0).toFixed(1) + " ms per frame");
 }
 
 // ---------- BUTTONS ----------
 function halt() {
-  if (route) $("rs").textContent = "Route stopped";
   if (gps) $("gs").textContent = "GPS route stopped";
-  running = false; held = null; route = null; gps = null;
+  running = false; held = null; gps = null;
   state = { turning: null, reverseUntil: 0 };
   send("REMOTE");                              // firmware stops the motors
 }
@@ -371,15 +338,14 @@ $("learn").onclick = () => {
   if (!pixels) return;
   halt(); floor = learnFloor(pixels); ready(); status("Floor learned");
 };
-$("route").onclick = startRoute;
-$("start").onclick = () => { route = null; gps = null; held = null; running = true; send("CAM"); };
+$("start").onclick = () => { gps = null; held = null; running = true; send("CAM"); };
 $("stop").onclick = () => { halt(); status("Stopped"); };
 $("dry").onchange = () => { halt(); ready(); };
 
 for (const button of document.querySelectorAll(".pad button")) {
   button.onpointerdown = e => {
     button.setPointerCapture(e.pointerId);
-    running = false; route = null; gps = null; send("CAM"); held = button.dataset.cmd;
+    running = false; gps = null; send("CAM"); held = button.dataset.cmd;
   };
   button.onpointerup = button.onpointercancel = () => { if (held) halt(); };
   button.oncontextmenu = e => e.preventDefault();
