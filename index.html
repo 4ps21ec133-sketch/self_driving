@@ -38,10 +38,10 @@
   <button data-cmd="RIGHT">Right</button>
 </div>
 
-<p>GPS route (outdoors). Start point = where the robot is now.<br>
+<p>Route: up to 5 m timed, longer by GPS (outdoors). Start point = where the robot is now.<br>
   <textarea id="cmds" rows="3" style="width:90%;max-width:400px;font-size:17px">forward 10, left 10</textarea><br>
   Start direction 0-359 (empty = the way it faces now): <input id="head" type="number" min="0" max="359" style="width:70px"><br>
-  Seconds for 1 m (safety time limit): <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"><br>
+  Seconds for 1 m (moves up to 5 m are timed): <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"><br>
   <label><input type="checkbox" id="steer" checked> Straighten using compass</label>
   <button id="gpsOn">Start GPS + compass</button><button id="gpsRun">Run GPS route</button></p>
 <div id="gi">GPS off</div>
@@ -183,6 +183,7 @@ function decide([left, centre, right], need, s, now) {
 }
 
 // ---------- GPS ROUTE ----------
+const TIMED_MAX = 5;   // up to this many metres: timed. Longer: GPS
 let gps = null, fix = null, heading = null, headingAt = 0, sensorsOn = false;
 const tell = text => { status(text); $("gs").textContent = text; };
 
@@ -228,7 +229,6 @@ function startGps() {
   if (!floor) return tell("Press Learn floor first");
   if (!characteristic && !$("dry").checked) return tell("Connect the robot first");
   startSensors();
-  if (!fix || fix.acc > 10) return tell("Wait for GPS accuracy of 10 m or better");
   if (heading === null) return tell("No compass reading yet");
   let h = $("head").value === "" ? heading : (+$("head").value % 360 + 360) % 360;
   const parts = [];
@@ -243,6 +243,8 @@ function startGps() {
       limit: (metres * $("perM").value * 1.5 + 3) * 1000 });   // safety time limit
   }
   if (!parts.length) return tell("Type a command");
+  if (parts.some(p => p.metres > TIMED_MAX) && (!fix || fix.acc > 10))
+    return tell("Wait for GPS accuracy of 10 m or better");
   halt();
   gps = { parts, i: 0, last: performance.now(), turning: true, ok: 0, turned: 0 };
   send("CAM");
@@ -254,7 +256,8 @@ function gpsStep(centre, need, now) {
   const g = gps, part = g.parts[g.i];
   const dt = Math.min(now - g.last, 100);
   g.last = now;
-  if (!fix || now - fix.t > 4000) { tell("Waiting for GPS"); return "STOP"; }
+  const timed = part.metres <= TIMED_MAX;
+  if (!timed && (!fix || now - fix.t > 4000)) { tell("Waiting for GPS"); return "STOP"; }
   if (now - headingAt > 1000) { tell("Waiting for compass"); return "STOP"; }
   const err = ((part.heading - heading + 540) % 360) - 180;     // + means turn right
   const spin = err > 0 ? "RIGHT" : "LEFT";
@@ -263,7 +266,7 @@ function gpsStep(centre, need, now) {
     tell("Turning to " + part.heading.toFixed(0) + "\u00b0 for " + part.name);
     if (Math.abs(err) < 10) {
       g.ok += dt;
-      if (g.ok > 500) Object.assign(g, { turning: false, start: fix, seen: fix.t, hits: 0, time: 0, off: 0, tapEnd: 0 });
+      if (g.ok > 500) Object.assign(g, { turning: false, start: fix, seen: fix?.t, hits: 0, time: 0, off: 0, tapEnd: 0 });
       return "STOP";
     }
     g.ok = 0; g.turned += dt;
@@ -271,7 +274,7 @@ function gpsStep(centre, need, now) {
     return Math.abs(err) < 30 && now % 300 > 150 ? "STOP" : spin;   // short pulses near target
   }
 
-  if (fix.acc > 15) { tell("Paused: weak GPS"); return "STOP"; }
+  if (!timed && fix.acc > 15) { tell("Paused: weak GPS"); return "STOP"; }
   if ($("steer").checked) {
     if (Math.abs(err) > 60) { g.turned += dt; return g.turned > 20000 ? abortGps("Stopped: compass unstable") : spin; }
     if (now < g.tapEnd) return g.tapSide;
@@ -283,18 +286,25 @@ function gpsStep(centre, need, now) {
   }
   if (part.cmd === "FORWARD" && centre < need) { tell("Paused: path blocked"); return "STOP"; }
 
-  const way = part.heading + (part.cmd === "REVERSE" ? 180 : 0);
-  const done = distance(g.start, fix) * Math.cos(rad(bearing(g.start, fix) - way));
-  if (fix.t !== g.seen) { g.seen = fix.t; g.hits = done >= part.metres ? g.hits + 1 : 0; }
-  tell(part.name + ": GPS shows " + Math.max(0, done).toFixed(1) + " m");
-  if (g.hits >= 2) {                            // two readings in a row
+  g.time += dt;
+  let reached;
+  if (timed) {
+    reached = g.time >= part.metres * $("perM").value * 1000;
+    tell(part.name + ": timed, " + (g.time / 1000).toFixed(1) + " s");
+  } else {
+    const way = part.heading + (part.cmd === "REVERSE" ? 180 : 0);
+    const done = distance(g.start, fix) * Math.cos(rad(bearing(g.start, fix) - way));
+    if (fix.t !== g.seen) { g.seen = fix.t; g.hits = done >= part.metres ? g.hits + 1 : 0; }
+    tell(part.name + ": GPS shows " + Math.max(0, done).toFixed(1) + " m");
+    reached = g.hits >= 2;                      // two readings in a row
+    if (!reached && g.time > part.limit) return abortGps("Stopped: time limit, GPS did not reach " + part.metres + " m");
+  }
+  if (reached) {
     g.i++;
     if (g.i === g.parts.length) return abortGps("GPS route finished");
     Object.assign(g, { turning: true, ok: 0, turned: 0 });
     return "STOP";
   }
-  g.time += dt;
-  if (g.time > part.limit) return abortGps("Stopped: time limit, GPS did not reach " + part.metres + " m");
   return part.cmd;
 }
 $("gpsOn").onclick = startSensors;
