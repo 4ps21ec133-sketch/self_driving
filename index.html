@@ -45,6 +45,7 @@
   Seconds for 1 m: <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px">
   Seconds for 90&deg; turn: <input id="per90" type="number" value="0.8" min="0.1" step="0.05" style="width:55px"><br>
   <button id="route">Run route</button></p>
+<div id="rs" style="font-size:18px;color:#ffd54f;min-height:24px"></div>
 
 <label><input type="checkbox" id="dry"> Test mode (do not move)</label>
 <label>Clear road needed (%): <span id="nv"></span><br><input type="range" id="need" min="20" max="90" step="5" value="50"></label>
@@ -183,25 +184,26 @@ function decide([left, centre, right], need, s, now) {
 
 // ---------- ROUTE (timed: the phone cannot measure distance) ----------
 let route = null;
+const say = text => { status(text); $("rs").textContent = text; };   // shown under the button
 
 function routeStep(centre, need, now) {
   const part = route.steps[route.i];
   const dt = Math.min(now - route.last, 100);
   route.last = now;
   // pause (and stop the clock) if something is ahead while driving forward
-  if (part.cmd === "FORWARD" && centre < need) { status("Route paused: path blocked"); return "STOP"; }
+  if (part.cmd === "FORWARD" && centre < need) { say("Route paused: path blocked (C " + centre + "%, needs " + need + "%)"); return "STOP"; }
   route.done += dt;
-  status("Route step " + (route.i + 1) + " of " + route.steps.length + ": " + part.cmd);
+  say("Route step " + (route.i + 1) + " of " + route.steps.length + ": " + part.cmd);
   if (route.done >= part.ms) {
     route.i++; route.done = 0;
-    if (route.i === route.steps.length) { halt(); status("Route finished"); return "STOP"; }
+    if (route.i === route.steps.length) { halt(); say("Route finished"); return "STOP"; }
   }
   return part.cmd;
 }
 
 function startRoute() {
-  if (!floor) return status("Press Learn floor first");
-  if (!characteristic && !$("dry").checked) return status("Connect the robot first");
+  if (!floor) return say("Press Learn floor first");
+  if (!characteristic && !$("dry").checked) return say("Connect the robot first");
   halt();
   const perM = $("perM").value * 1000, per90 = $("per90").value * 1000;
   const wait = { cmd: "STOP", ms: 500 };
@@ -242,6 +244,7 @@ function frame() {
 
 // ---------- BUTTONS ----------
 function halt() {
+  if (route) $("rs").textContent = "Route stopped";
   running = false; held = null; route = null;
   state = { turning: null, reverseUntil: 0 };
   send("REMOTE");                              // firmware stops the motors
