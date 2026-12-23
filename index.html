@@ -42,12 +42,13 @@
   <textarea id="cmds" rows="3" style="width:90%;max-width:400px;font-size:17px">forward 5, left, right, reverse 1</textarea><br>
   Start direction 0-359 (empty = the way it faces now): <input id="head" type="number" min="0" max="359" style="width:70px"><br>
   Seconds for 1 m (moves up to 5 m are timed): <input id="perM" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"><br>
-  <label><input type="checkbox" id="steer" checked> Straighten using gyroscope</label>
+  <label><input type="checkbox" id="steer"> Straighten using gyroscope</label>
   <button id="gpsOn">Start GPS + compass</button><button id="gpsRun">Run GPS route</button></p>
+<div id="dbg" style="font-size:22px;margin:6px">Version 8 | Gyro: press Start GPS + compass</div>
 <div id="gi">GPS off</div>
 <div id="gs" style="font-size:18px;color:#ffd54f;min-height:24px"></div>
 
-<label><input type="checkbox" id="swap" checked> Swap left and right motors</label>
+<label><input type="checkbox" id="swap"> Swap left and right motors</label>
 <label><input type="checkbox" id="flip"> Flip gyroscope direction</label>
 <label><input type="checkbox" id="dry"> Test mode (do not move)</label>
 <label>Clear road needed (%): <span id="nv"></span><br><input type="range" id="need" min="20" max="90" step="5" value="50"></label>
@@ -217,6 +218,7 @@ function cameraAngle(e) {
 function onGyro(e) {
   if (e.alpha === null) return;
   gyro = $("flip").checked ? (360 - cameraAngle(e)) % 360 : cameraAngle(e); gyroAt = performance.now();
+  $("dbg").textContent = "Version 8 | Gyro: " + gyro.toFixed(0) + "\u00b0 | Phone says: " + $("action").textContent;
 }
 
 // Direction the BACK CAMERA points (phone mounted upright, camera forward)
