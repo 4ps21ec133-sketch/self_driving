@@ -44,6 +44,7 @@
 
 <hr>
 <h3>Go to a place</h3>
+<div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
 <p>In Google Maps, long-press the place, copy the two numbers and paste them here.<br>
   <input id="dest" placeholder="12.971600, 77.594600" style="width:90%;max-width:400px;font-size:17px"></p>
 <button id="saveSpot">Save where I am now</button>
@@ -254,6 +255,8 @@ function bearing(a, b) {                        // direction from a to b, 0 = no
   return (deg(Math.atan2(Math.sin(d) * Math.cos(rad(b.lat)),
     Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(d))) + 360) % 360;
 }
+const showStart = () => { if (fix) $("startAt").textContent =
+  "Start: " + fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m)"; };
 const showGps = () => $("gi").textContent =
   (fix ? fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m)" : "Waiting for GPS") +
   " | facing " + (heading === null ? "?" : heading.toFixed(0) + "\u00b0");
@@ -289,8 +292,8 @@ function startSensors() {
   window.addEventListener("deviceorientationabsolute", onCompass);
   window.addEventListener("deviceorientation", onGyro);
   navigator.geolocation.watchPosition(
-    p => { fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: performance.now() }; showGps(); },
-    e => $("gi").textContent = "GPS problem: " + e.message,
+    p => { fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: performance.now() }; showGps(); if (!nav) showStart(); },
+    e => $("gi").textContent = $("startAt").textContent = "GPS problem: " + e.message,
     { enableHighAccuracy: true, maximumAge: 0 });
   showGps();
 }
@@ -468,8 +471,21 @@ async function startNav() {
   const dest = parsePlace($("dest").value);
   if (!dest) return ntell("Enter the destination as: latitude, longitude");
   startSensors();
-  if (gyro === null || heading === null) return ntell("Waiting for gyroscope and compass. Press Go again in a few seconds");
-  if (!fix || fix.acc > 15) return ntell("Waiting for GPS accuracy of 15 m or better. Go outside, then press Go again");
+
+  // The starting point comes from GPS. Wait here until it is good enough
+  planning = true; const id = ++planId;
+  for (let waited = 0; ; waited += 0.5) {
+    const missing = !fix || performance.now() - fix.t > 10000 ? "your location" :
+      fix.acc > 15 ? "better GPS accuracy (now \u00b1" + fix.acc.toFixed(0) + " m)" :
+      gyro === null || heading === null ? "gyroscope and compass" : "";
+    if (!missing) break;
+    if (waited >= 90) { planning = false; return ntell("Could not get " + missing + ". Go to an open place and press Go again"); }
+    ntell("Waiting for " + missing + "... STOP cancels");
+    await new Promise(done => setTimeout(done, 500));
+    if (id !== planId) { planning = false; return ntell("Trip stopped"); }
+  }
+  planning = false;
+  if (!characteristic && !$("dry").checked) return ntell("Robot disconnected");
   const total = distance(fix, dest);
   if (total < 5) return ntell("You are already there (" + total.toFixed(0) + " m). GPS cannot guide such a short move");
   if (total > 2000) return ntell("That is " + (total / 1000).toFixed(1) + " km away. Check the numbers (limit 2 km)");
@@ -477,7 +493,7 @@ async function startNav() {
   cancelGps(); halt();
   let points = [dest];
   if ($("paths").checked) {
-    planning = true; const id = ++planId; ntell("Finding a footpath route...");
+    planning = true; ntell("Finding a footpath route...");
     try { points = [...await footRoute(fix, dest), dest]; }
     catch (e) { planning = false; return ntell("No footpath route: " + e.message + ". Untick the box to go straight"); }
     planning = false;
@@ -621,6 +637,9 @@ for (const id of ["stop", "start", "learn", "gpsRun"]) $(id).addEventListener("c
 $("dry").addEventListener("change", cancelNav);
 for (const button of document.querySelectorAll(".pad button")) button.addEventListener("pointerdown", cancelNav, true);
 document.addEventListener("visibilitychange", () => { if (document.hidden) cancelNav(); });
+
+// Ask for location as soon as the page opens
+startSensors();
 </script>
 </body>
 </html>
