@@ -45,15 +45,14 @@
 <hr>
 <p>GPS route. Example: forward 5, left, right, reverse<br>
   <textarea id="cmds" rows="3" style="width:90%;max-width:400px;font-size:17px">forward 5, left, reverse 1</textarea><br>
-  Start direction 0-359 (empty = the way it faces now): <input id="head" type="number" min="0" max="359" style="width:70px"><br>
   Seconds for 1 m (moves up to 5 m are timed)<br>
   Forward / reverse: <input id="perM" type="number" value="5" min="0.1" step="0.1" style="width:55px">
-  After left / right: <input id="perMT" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"></p>
+  <br>Seconds for a 90&deg; turn (left / right): <input id="turnSec" type="number" value="2.5" min="0.3" step="0.1" style="width:55px"></p>
+<p>OpenBot sketch speed (60-255). Drive: <input id="drive" type="number" value="180" min="60" max="255" style="width:60px">
+  Turn: <input id="spin" type="number" value="150" min="60" max="255" style="width:60px"></p>
 <label><input type="checkbox" id="swap"> Swap left and right motors</label>
-<label><input type="checkbox" id="steer"> Straighten using gyroscope</label>
-<label><input type="checkbox" id="flip" checked> Flip gyroscope direction</label>
-<button id="gpsOn">Start GPS + compass</button><button id="gpsRun">Run GPS route</button>
-<div id="dbg" style="font-size:20px;margin:6px">Gyro: press Start GPS + compass</div>
+<button id="gpsOn">Start GPS</button><button id="gpsRun">Run GPS route</button>
+<div id="dbg" style="font-size:20px;margin:6px">GPS command: STOP</div>
 <div id="gi">GPS off</div>
 <div id="gs" style="font-size:18px;color:#ffd54f;min-height:24px"></div>
 
@@ -229,11 +228,38 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) halt(
 // ========== ADDED: GPS ROUTE and GO TO A PLACE ==========
 let nav = null, navCmd = "STOP", lastRoad = null, lastRoadAt = 0, videoTime = -1;
 
-// Optional left/right swap, applied on top of send()
+// Works with both sketches: AI_ROBOT (word commands) and OpenBot (c<left>,<right>)
+const OB_SERVICE = "61653dc3-4021-4d1e-ba83-8b4eec61d613";
+const OB_RX      = "06386c14-86ea-4d71-811c-48f97c58f8c9";
+let openBot = false;
+
+// OpenBot message: heartbeat + motor speeds. The robot stops 750 ms after the last one
+function openBotMessage(cmd) {
+  const d = +$("drive").value, t = +$("spin").value;
+  const [l, r] = { FORWARD: [d, d], REVERSE: [-d, -d], LEFT: [-t, t], RIGHT: [t, -t] }[cmd] ?? [0, 0];
+  return "h750\nc" + l + "," + r + "\n";
+}
+
 const plainSend = send;
 send = cmd => {
-  plainSend($("swap").checked ? ({ LEFT: "RIGHT", RIGHT: "LEFT" }[cmd] ?? cmd) : cmd);
+  const out = $("swap").checked ? ({ LEFT: "RIGHT", RIGHT: "LEFT" }[cmd] ?? cmd) : cmd;
+  plainSend(openBot ? openBotMessage(out) : out);
   if (characteristic) lastCmd = cmd;
+};
+
+$("connect").onclick = async () => {
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: "AI_ROBOT" }, { services: [OB_SERVICE] }], optionalServices: [SERVICE, OB_SERVICE] });
+    device.addEventListener("gattserverdisconnected", () => {
+      characteristic = null; halt(); ready(); status("Robot disconnected");
+    });
+    const server = await device.gatt.connect();
+    openBot = device.name !== "AI_ROBOT";
+    const service = await server.getPrimaryService(openBot ? OB_SERVICE : SERVICE);
+    characteristic = await service.getCharacteristic(openBot ? OB_RX : CHAR);
+    status("Robot connected: " + (openBot ? "OpenBot" : "AI_ROBOT")); ready();
+  } catch (e) { status("Bluetooth: " + e.message); }
 };
 
 // Take the L, C, R values the camera shows on screen
@@ -263,38 +289,24 @@ const showStart = () => { if (fix) $("startAt").textContent =
   "Start: " + fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m" + (fix.acc > 20 ? ", too weak: go outside" : ", ready") + ")"; };
 const showGps = () => $("gi").textContent =
   (fix ? fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m)" : "Waiting for GPS") +
-  " | facing " + (heading === null ? "?" : heading.toFixed(0) + "\u00b0");
+  "";
 
 const wrap = d => ((d + 540) % 360) - 180;
-let gyro = null, gyroAt = 0;                    // turning angle from the gyroscope, no compass
-function cameraAngle(e) {
-  const a = rad(e.alpha), b = rad(e.beta), g = rad(e.gamma);
-  const x = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
-  const y = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
-  return (deg(Math.atan2(x, y)) + 360) % 360;
-}
-function onGyro(e) {
-  if (e.alpha === null) return;
-  gyro = $("flip").checked ? (360 - cameraAngle(e)) % 360 : cameraAngle(e); gyroAt = performance.now();
-  $("dbg").textContent = "Gyro: " + gyro.toFixed(0) + "\u00b0 | GPS command: " + gpsCmd;
-}
+let gyro = 0;                                   // estimated turn angle
+// No gyroscope or compass: the angle is worked out from how long the robot has turned
+let turnedAt = performance.now();
+setInterval(() => {
+  const now = performance.now(), dt = Math.min(now - turnedAt, 100) / 1000;
+  turnedAt = now;
+  const cmd = nav ? navCmd : gps ? gpsCmd : "STOP";
+  const rate = 90 / (+$("turnSec").value || 2.5);
+  gyro = (gyro + (cmd === "RIGHT" ? rate : cmd === "LEFT" ? -rate : 0) * dt + 360) % 360;
+  if (nav || gps) $("dbg").textContent = "GPS command: " + cmd;
+}, 20);
 
-// Direction the BACK CAMERA points (phone mounted upright, camera forward)
-function onCompass(e) {
-  if (!e.absolute || e.alpha === null) return;
-  const a = rad(e.alpha), b = rad(e.beta), g = rad(e.gamma);
-  const x = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
-  const y = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
-  const h = (deg(Math.atan2(x, y)) + 360) % 360;
-  // smooth out jumps (takes the short way round 0/360)
-  heading = heading === null ? h : (heading + 0.25 * (((h - heading + 540) % 360) - 180) + 360) % 360;
-  headingAt = performance.now(); showGps();
-}
 function startSensors() {
   if (sensorsOn) return;
   sensorsOn = true;
-  window.addEventListener("deviceorientationabsolute", onCompass);
-  window.addEventListener("deviceorientation", onGyro);
   navigator.geolocation.watchPosition(
     p => { fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: performance.now() }; showGps(); if (!nav) showStart(); },
     e => $("gi").textContent = $("startAt").textContent = e.code === 1
@@ -308,28 +320,24 @@ function startGps() {
   if (!floor) return tell("Press Learn floor first");
   if (!characteristic && !$("dry").checked) return tell("Connect the robot first");
   startSensors();
-  if (gyro === null) return tell("No gyroscope reading yet. Press Start GPS + compass, then Run");
-  const typed = $("head").value === "" ? null : (+$("head").value % 360 + 360) % 360;
-  let h = typed ?? heading;                     // compass direction, used by GPS moves
-  let first = typed === null || heading === null ? 0 : wrap(typed - heading);
+  let first = 0;
   const parts = [];
   for (const text of $("cmds").value.toLowerCase().split(/[,\n]+/).map(t => t.trim()).filter(Boolean)) {
     const m = text.replace("forword", "forward").match(/^(forward|left|right|reverse)(?:\s*(\d+(?:\.\d+)?)\s*m?)?$/);
     if (!m) return tell("Cannot understand: " + text);
     if (m[1] === "forward" && !m[2]) return tell("Add a distance, for example: forward 5");
     const side = m[1] === "left" ? -90 : m[1] === "right" ? 90 : 0;
-    if (h !== null) h = (h + side + 360) % 360;
     // "left" or "right" alone only turns; "reverse" alone moves 1 m
     const metres = m[2] ? +m[2] : m[1] === "reverse" ? 1 : 0;
-    const secs = +$(side ? "perMT" : "perM").value;   // left/right have their own time
-    parts.push({ name: metres ? m[1] + " " + metres + " m" : m[1], metres, heading: h, turn: first + side, secs,
+    const secs = +$("perM").value;
+    parts.push({ name: metres ? m[1] + " " + metres + " m" : m[1], metres, turn: first + side, secs,
       cmd: m[1] === "reverse" ? "REVERSE" : "FORWARD",
       limit: (metres * secs * 1.5 + 3) * 1000 });   // safety time limit
     first = 0;
   }
   if (!parts.length) return tell("Type a command");
-  if (parts.some(p => p.metres > TIMED_MAX) && (!fix || fix.acc > 10 || h === null))
-    return tell("Wait for compass and GPS accuracy of 10 m or better");
+  if (parts.some(p => p.metres > TIMED_MAX) && (!fix || fix.acc > 10))
+    return tell("Wait for GPS accuracy of 10 m or better");
   halt();
   gps = { parts, i: 0, last: performance.now(), aim: gyro };
   beginTurn();
@@ -351,12 +359,10 @@ function gpsStep(centre, need, now) {
   const g = gps, part = g.parts[g.i];
   const dt = Math.min(now - g.last, 100);
   g.last = now;
-  if (now - gyroAt > 1000) return abortGps("Stopped: no gyroscope reading");
-
   if (g.turning) {                              // one direction only, never turns back
     g.turned += g.dir * wrap(gyro - g.prev);
     g.prev = gyro;
-    if (g.need >= 20 && g.turned < g.need - 8) {   // 8 degrees early for coasting
+    if (g.need >= 20 && g.turned < g.need - 2) {
       g.turnTime += dt;
       if (g.turned < -30) return abortGps("Stopped: turned the wrong way. LEFT and RIGHT are swapped");
       if (g.turnTime > 6000) return abortGps("Stopped: turn not detected. Is the phone fixed on the robot?");
@@ -376,15 +382,6 @@ function gpsStep(centre, need, now) {
   const timed = part.metres <= TIMED_MAX;
   if (!timed && (!fix || now - fix.t > 4000)) { tell("Waiting for GPS"); return "STOP"; }
   if (!timed && fix.acc > 15) { tell("Paused: weak GPS"); return "STOP"; }
-  if ($("steer").checked) {                     // short taps to stay straight
-    const err = wrap(g.aim - gyro);
-    if (now < g.tapEnd) return g.tapSide;
-    g.off = Math.abs(err) > 15 ? g.off + dt : 0;
-    if (g.off > 400 && now > g.tapEnd + 900) {
-      g.tapEnd = now + 100; g.tapSide = err > 0 ? "RIGHT" : "LEFT"; g.off = 0;
-      return g.tapSide;
-    }
-  }
   if (part.cmd === "FORWARD" && centre < need) { tell("Paused: path blocked"); return "STOP"; }
 
   g.time += dt;
@@ -393,8 +390,7 @@ function gpsStep(centre, need, now) {
     reached = g.time >= part.metres * part.secs * 1000;
     tell(part.name + ": timed, " + (g.time / 1000).toFixed(1) + " s");
   } else {
-    const way = part.heading + (part.cmd === "REVERSE" ? 180 : 0);
-    const done = distance(g.start, fix) * Math.cos(rad(bearing(g.start, fix) - way));
+    const done = distance(g.start, fix);
     if (fix.t !== g.seen) { g.seen = fix.t; g.hits = done >= part.metres ? g.hits + 1 : 0; }
     tell(part.name + ": GPS shows " + Math.max(0, done).toFixed(1) + " m");
     reached = g.hits >= 2;
@@ -467,8 +463,7 @@ async function startNav() {
   planning = true; const id = ++planId;
   for (let waited = 0; ; waited += 0.5) {
     const missing = !fix || performance.now() - fix.t > 10000 ? "your location" :
-      fix.acc > 20 ? "better GPS accuracy (now \u00b1" + fix.acc.toFixed(0) + " m)" :
-      gyro === null || heading === null ? "gyroscope and compass" : "";
+      fix.acc > 20 ? "better GPS accuracy (now \u00b1" + fix.acc.toFixed(0) + " m)" : "";
     if (!missing) break;
     if (waited >= 90) { planning = false; return ntell("Could not get " + missing + ". Go to an open place and press Go again"); }
     ntell("Waiting for " + missing + "... STOP cancels");
@@ -490,7 +485,7 @@ async function startNav() {
     planning = false;
     if (id !== planId) return;                    // STOP was pressed while waiting
   }
-  nav = { points, i: 0, mode: "aim", offset: wrap(heading - gyro), last: performance.now(),
+  nav = { points, i: 0, mode: "drive", known: false, findTime: 0, offset: 0, last: performance.now(),
     best: Infinity, stuck: 0, hits: 0, seen: null, blocked: 0, side: null, hitDist: 0,
     tries: 0, leg: null, tapEnd: 0 };
   send("CAM");
@@ -514,7 +509,6 @@ function navStep(zones, need, now) {
   const n = nav, dry = $("dry").checked;
   const dt = Math.min(now - n.last, 100);
   n.last = now;
-  if (now - gyroAt > 1000) return endNav("Stopped: no gyroscope reading");
   if (now - lastRoadAt > 700) { ntell("Paused: no camera picture"); return "STOP"; }
   if (!fix || now - fix.t > 4000) { n.leg = null; ntell("Paused: waiting for GPS"); return "STOP"; }
   if (fix.acc > 25) { n.leg = null; ntell("Paused: weak GPS"); return "STOP"; }
@@ -535,19 +529,26 @@ function navStep(zones, need, now) {
   // give up if we have not got any nearer for a long time
   if (dist < n.best - 3) { n.best = dist; n.stuck = 0; n.tries = 0; } else n.stuck += dt;
   if (n.stuck > 120000) return endNav("Stopped: cannot find a way through. Move the robot and try again");
+  if (!n.known) {                                 // direction not known yet
+    n.stuck = 0; n.best = dist; n.findTime += dt;
+    if (n.findTime > 180000) return endNav("Stopped: GPS could not find the direction. Try a more open place");
+  }
   if (n.side && dist < n.hitDist - 3) n.side = null;    // past the obstacle
 
-  const err = wrap(bearing(fix, goal) - (gyro + n.offset));   // + means turn right
+  const err = n.known ? wrap(bearing(fix, goal) - (gyro + n.offset)) : 0;   // + means turn right
   const centre = zones[1];
   ntell((final ? "Destination " : "Point " + (n.i + 1) + " of " + n.points.length + ": ") +
-    dist.toFixed(0) + " m, " + Math.abs(err).toFixed(0) + "\u00b0 " + (err < 0 ? "left" : "right") + " | " + n.mode);
+    dist.toFixed(0) + " m" + (n.known ? ", " + Math.abs(err).toFixed(0) + "\u00b0 " + (err < 0 ? "left" : "right") + " | " + n.mode
+    : " | driving straight to find direction"));
 
-  // While driving straight, GPS movement corrects the compass (motors disturb it)
+  // The direction comes only from how GPS moves while the robot drives straight
   if (n.mode === "drive" || n.mode === "pass") {
     if (!n.leg || Math.abs(wrap(gyro - n.leg.gyro)) > 10) n.leg = { from: fix, gyro };
-    else if (fix.acc <= 8 && distance(n.leg.from, fix) >= 6) {
-      n.offset = wrap(n.offset + 0.4 * wrap(bearing(n.leg.from, fix) - (n.leg.gyro + n.offset)));
+    else if (fix.acc <= (n.known ? 10 : 20) && distance(n.leg.from, fix) >= 8) {
+      const change = wrap(bearing(n.leg.from, fix) - (n.leg.gyro + n.offset));
+      n.offset = wrap(n.offset + (n.known ? 0.6 : 1) * change);
       n.leg = { from: fix, gyro };
+      if (!n.known) { n.known = true; n.mode = "aim"; n.dir = 0; return "STOP"; }
     }
   } else n.leg = null;
 
@@ -564,8 +565,8 @@ function navStep(zones, need, now) {
     n.turned += n.dir * wrap(gyro - n.prev); n.prev = gyro; n.turnTime += dt;
     const passed = Math.sign(err) !== n.dir && Math.abs(err) < 60;
     if (Math.abs(err) <= 10 || passed) { settle(n, "drive"); return "STOP"; }
-    if (!dry && n.turned < -40) return endNav("Stopped: turned the wrong way. Swap LEFT and RIGHT, or tick Flip gyroscope");
-    if (!dry && n.turnTime > 8000) return endNav("Stopped: turn not detected. Fix the phone firmly on the robot");
+    if (!dry && n.turned < -40) return endNav("Stopped: turn problem");
+    if (!dry && n.turnTime > 8000) return endNav("Stopped: turn took too long. Lower the 90\u00b0 turn seconds");
     return n.dir > 0 ? "RIGHT" : "LEFT";
   }
 
@@ -598,7 +599,7 @@ function navStep(zones, need, now) {
   let steer = err;
   if (n.mode === "pass") {
     n.time += dt;
-    if (n.time >= $("side").value * $("perM").value * 1000) { n.mode = "aim"; n.dir = 0; return "STOP"; }
+    if (n.time >= $("side").value * $("perM").value * 1000) { n.mode = n.known ? "aim" : "drive"; n.dir = 0; return "STOP"; }
     steer = wrap(n.hold - gyro);
   } else if (Math.abs(err) > 30) { n.mode = "aim"; n.dir = 0; return "STOP"; }
 
@@ -633,7 +634,7 @@ for (const button of document.querySelectorAll(".pad button")) button.addEventLi
 document.addEventListener("visibilitychange", () => { if (document.hidden) cancelNav(); });
 
 // Remember these two settings on this phone
-for (const id of ["swap", "flip"]) {   // flip starts ticked
+for (const id of ["swap"]) {
   try { const v = localStorage.getItem("opt2_" + id); if (v !== null) $(id).checked = v === "1"; } catch {}
   $(id).addEventListener("change", () => { try { localStorage.setItem("opt2_" + id, $(id).checked ? "1" : "0"); } catch {} });
 }
