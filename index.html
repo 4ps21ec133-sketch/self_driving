@@ -61,13 +61,17 @@
 <div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
 <p><a href="https://www.google.com/maps" target="_blank" style="color:#9cf">Open Google Maps</a>, long-press the place, copy the two numbers and paste them here.<br>
   <input id="dest" placeholder="12.971600, 77.594600" style="width:90%;max-width:400px;font-size:17px"></p>
+<div id="map" style="height:300px;max-width:420px;margin:8px auto;border-radius:8px"></div>
+<div style="font-size:13px">Tap the map to choose the destination</div>
 <label><input type="checkbox" id="paths" checked> Follow footpaths on the map (needs internet)</label>
 <label>Go-around step (m): <input id="side" type="number" value="1.5" min="0.5" max="5" step="0.5" style="width:55px"></label>
-<button id="navGo">Go to destination</button>
+<button id="navGo">Go to destination</button><button id="navHome">Return to start</button>
 <div id="routeInfo"></div>
 <div id="ns" style="font-size:18px;color:#80d8ff;min-height:48px"></div>
 <div style="font-size:12px;opacity:.7">Footpath routes: &copy; <a href="https://www.openstreetmap.org/copyright" style="color:#9cf">OpenStreetMap contributors</a>, routing by FOSSGIS. <a href="https://www.openstreetmap.org/fixthemap" style="color:#9cf">Fix the map</a></div>
 
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script type="module">
 const SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 const CHAR    = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -638,6 +642,48 @@ for (const id of ["swap"]) {
   try { const v = localStorage.getItem("opt2_" + id); if (v !== null) $(id).checked = v === "1"; } catch {}
   $(id).addEventListener("change", () => { try { localStorage.setItem("opt2_" + id, $(id).checked ? "1" : "0"); } catch {} });
 }
+
+// ---------- MAP (position from the phone's GPS) ----------
+let home = null;                                  // where the last outward trip began
+let map = null, robotDot, destDot, trailLine, routeLine, shownTrip = null;
+if (window.L) {
+  map = L.map("map").setView([20, 78], 4);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+  trailLine = L.polyline([], { color: "#0aa", weight: 2 }).addTo(map);
+  routeLine = L.polyline([], { color: "#a0f", weight: 4 }).addTo(map);
+  robotDot = L.circleMarker([0, 0], { radius: 8, color: "#fff", fillColor: "#0c4", fillOpacity: 1 });
+  destDot = L.circleMarker([0, 0], { radius: 8, color: "#fff", fillColor: "#e33", fillOpacity: 1 });
+  map.on("click", e => {
+    if (nav) return ntell("Press STOP before choosing another place");
+    $("dest").value = e.latlng.lat.toFixed(6) + ", " + e.latlng.lng.toFixed(6);
+    destDot.setLatLng(e.latlng).addTo(map);
+  });
+} else $("map").textContent = "Map did not load. You can still paste the destination";
+
+let centred = false;
+setInterval(() => {
+  if (!map || !fix) return;
+  const here = [fix.lat, fix.lon];
+  robotDot.setLatLng(here).addTo(map);
+  if (!centred) { centred = true; map.setView(here, 18); }
+  if (!nav) return;
+  if (nav !== shownTrip) {                        // new trip: draw its route
+    shownTrip = nav; trailLine.setLatLngs([]);
+    routeLine.setLatLngs([here, ...nav.points.map(p => [p.lat, p.lon])]);
+    const end = nav.points[nav.points.length - 1];
+    destDot.setLatLng([end.lat, end.lon]).addTo(map);
+  }
+  trailLine.addLatLng(here);
+}, 1000);
+
+$("navGo").addEventListener("click", () => { if (fix && !nav) home = { lat: fix.lat, lon: fix.lon }; });
+$("navHome").onclick = () => {
+  if (!home) return ntell("Make a trip first, then Return to start can bring it back");
+  cancelNav();
+  $("dest").value = home.lat.toFixed(6) + ", " + home.lon.toFixed(6);
+  startNav();
+};
 
 // Ask for location as soon as the page opens
 startSensors();
