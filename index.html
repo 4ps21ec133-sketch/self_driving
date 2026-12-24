@@ -24,6 +24,7 @@
 <div class="zones"><div id="zl">L</div><div id="zc">C</div><div id="zr">R</div></div>
 <div id="action">STOP</div>
 <div id="status">Starting camera...</div>
+<div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
 
 <button id="connect">Connect robot</button>
 <button id="learn">Learn floor</button>
@@ -45,7 +46,6 @@
 
 <hr>
 <h3>Go to a place</h3>
-<div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
 <p><a href="https://www.google.com/maps" target="_blank" style="color:#9cf">Open Google Maps</a>, long-press the place, copy the two numbers and paste them here.<br>
   <input id="dest" placeholder="12.971600, 77.594600" style="width:90%;max-width:400px;font-size:17px"></p>
 <button id="saveSpot">Save where I am now</button>
@@ -232,15 +232,6 @@ for (const button of document.querySelectorAll(".pad button")) {
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) halt(); });
 
-// ---------- CAMERA ----------
-try {
-  video.srcObject = await navigator.mediaDevices.getUserMedia(
-    { video: { facingMode: "environment", width: 640, height: 480, frameRate: { ideal: 60 } } });
-  await video.play();
-  video.requestVideoFrameCallback(frame);
-  status("Point at clear floor, then press Learn floor");
-} catch (e) { status("Camera: " + e.message); }
-
 // ---------- GPS ROUTE ----------
 const TIMED_MAX = 5;   // up to this many metres: timed. Longer: GPS
 let gpsCmd = "STOP", gps = null, fix = null, heading = null, headingAt = 0, sensorsOn = false;
@@ -296,7 +287,9 @@ function startSensors() {
   window.addEventListener("deviceorientation", onGyro);
   navigator.geolocation.watchPosition(
     p => { fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: performance.now() }; showGps(); if (!nav) showStart(); },
-    e => $("gi").textContent = $("startAt").textContent = "GPS problem: " + e.message,
+    e => $("gi").textContent = $("startAt").textContent = e.code === 1
+      ? "Location blocked. Tap the icon left of the web address, allow Location, then reload"
+      : "GPS problem: " + e.message + ". Turn on phone Location and go outside",
     { enableHighAccuracy: true, maximumAge: 0 });
   showGps();
 }
@@ -653,6 +646,15 @@ for (const id of ["swap", "flip"]) {   // flip starts ticked
 
 // Ask for location as soon as the page opens
 startSensors();
+
+// ---------- CAMERA ----------
+try {
+  video.srcObject = await navigator.mediaDevices.getUserMedia(
+    { video: { facingMode: "environment", width: 640, height: 480, frameRate: { ideal: 60 } } });
+  await video.play();
+  video.requestVideoFrameCallback(frame);
+  status("Point at clear floor, then press Learn floor");
+} catch (e) { status("Camera: " + e.message); }
 </script>
 </body>
 </html>
