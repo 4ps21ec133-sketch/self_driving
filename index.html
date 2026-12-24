@@ -24,7 +24,6 @@
 <div class="zones"><div id="zl">L</div><div id="zc">C</div><div id="zr">R</div></div>
 <div id="action">STOP</div>
 <div id="status">Starting camera...</div>
-<div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
 
 <button id="connect">Connect robot</button>
 <button id="learn">Learn floor</button>
@@ -32,7 +31,6 @@
 <button id="stop">STOP</button>
 
 <p>Motor test (press and hold)</p>
-<label><input type="checkbox" id="swap"> Swap left and right motors</label>
 <div class="pad">
   <button data-cmd="FORWARD">Forward</button><br>
   <button data-cmd="LEFT">Left</button>
@@ -45,31 +43,31 @@
 <label>Floor colour tolerance: <span id="tv"></span><br><input type="range" id="tol" min="1.5" max="6" step="0.25" value="3"></label>
 
 <hr>
-<h3>Go to a place</h3>
-<p><a href="https://www.google.com/maps" target="_blank" style="color:#9cf">Open Google Maps</a>, long-press the place, copy the two numbers and paste them here.<br>
-  <input id="dest" placeholder="12.971600, 77.594600" style="width:90%;max-width:400px;font-size:17px"></p>
-<button id="saveSpot">Save where I am now</button>
-<select id="saved" style="font-size:17px;max-width:90%"><option value="">Saved places</option></select>
-<label><input type="checkbox" id="paths" checked> Follow footpaths on the map (needs internet)</label>
-<label>Go-around step (m): <input id="side" type="number" value="1.5" min="0.5" max="5" step="0.5" style="width:55px"></label>
-<button id="navGo">Go to destination</button>
-<div id="routeInfo"></div>
-<div id="ns" style="font-size:18px;color:#80d8ff;min-height:48px"></div>
-<div style="font-size:12px;opacity:.7">Footpath routes: &copy; <a href="https://www.openstreetmap.org/copyright" style="color:#9cf">OpenStreetMap contributors</a>, routing by FOSSGIS. <a href="https://www.openstreetmap.org/fixthemap" style="color:#9cf">Fix the map</a></div>
-
-<hr>
 <p>GPS route. Example: forward 5, left, right, reverse<br>
   <textarea id="cmds" rows="3" style="width:90%;max-width:400px;font-size:17px">forward 5, left, reverse 1</textarea><br>
   Start direction 0-359 (empty = the way it faces now): <input id="head" type="number" min="0" max="359" style="width:70px"><br>
   Seconds for 1 m (moves up to 5 m are timed)<br>
   Forward / reverse: <input id="perM" type="number" value="5" min="0.1" step="0.1" style="width:55px">
   After left / right: <input id="perMT" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"></p>
+<label><input type="checkbox" id="swap"> Swap left and right motors</label>
 <label><input type="checkbox" id="steer"> Straighten using gyroscope</label>
 <label><input type="checkbox" id="flip" checked> Flip gyroscope direction</label>
 <button id="gpsOn">Start GPS + compass</button><button id="gpsRun">Run GPS route</button>
 <div id="dbg" style="font-size:20px;margin:6px">Gyro: press Start GPS + compass</div>
 <div id="gi">GPS off</div>
 <div id="gs" style="font-size:18px;color:#ffd54f;min-height:24px"></div>
+
+<hr>
+<h3>Go to a place</h3>
+<div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
+<p><a href="https://www.google.com/maps" target="_blank" style="color:#9cf">Open Google Maps</a>, long-press the place, copy the two numbers and paste them here.<br>
+  <input id="dest" placeholder="12.971600, 77.594600" style="width:90%;max-width:400px;font-size:17px"></p>
+<label><input type="checkbox" id="paths" checked> Follow footpaths on the map (needs internet)</label>
+<label>Go-around step (m): <input id="side" type="number" value="1.5" min="0.5" max="5" step="0.5" style="width:55px"></label>
+<button id="navGo">Go to destination</button>
+<div id="routeInfo"></div>
+<div id="ns" style="font-size:18px;color:#80d8ff;min-height:48px"></div>
+<div style="font-size:12px;opacity:.7">Footpath routes: &copy; <a href="https://www.openstreetmap.org/copyright" style="color:#9cf">OpenStreetMap contributors</a>, routing by FOSSGIS. <a href="https://www.openstreetmap.org/fixthemap" style="color:#9cf">Fix the map</a></div>
 
 <script type="module">
 const SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -83,7 +81,6 @@ const ctx = $("view").getContext("2d", { willReadFrequently: true });
 let characteristic = null, floor = null, pixels = null;
 let running = false, held = null;
 let state = { turning: null, reverseUntil: 0 };
-let nav = null, navCmd = "STOP", lastRoad = null, lastRoadAt = 0;
 
 for (const [s, o] of [["need","nv"],["tol","tv"]]) {
   const show = () => $(o).textContent = $(s).value;
@@ -97,8 +94,7 @@ let queue = Promise.resolve(), pending = 0, lastCmd = "", lastAt = 0;
 function send(cmd) {
   if (!characteristic) return;
   pending++; lastCmd = cmd; lastAt = performance.now();
-  const swapped = $("swap").checked && { LEFT: "RIGHT", RIGHT: "LEFT" }[cmd];
-  const data = new TextEncoder().encode(swapped || cmd);
+  const data = new TextEncoder().encode(cmd);
   queue = queue.then(() => characteristic?.writeValueWithResponse(data))
                .catch(e => status("Send failed: " + e.message))
                .finally(() => pending--);
@@ -193,8 +189,6 @@ function frame() {
     const road = roadClear(pixels, floor, +$("tol").value);
     if (running && !held) action = decide(road.zones, need, state, t0);
 
-    lastRoad = road.zones; lastRoadAt = t0;
-
     ctx.fillStyle = "#0f6";
     for (const c of road.columns) ctx.fillRect(c.x, H - 2 - c.clear*H*0.54, 2, c.clear*H*0.54);
     ["zl","zc","zr"].forEach((id, i) => {
@@ -203,13 +197,13 @@ function frame() {
     });
   }
   if ((running || held) && !$("dry").checked) keep(action);
-  $("action").textContent = nav ? navCmd : action;
+  $("action").textContent = action;
   if (running) status("Autonomous: " + (performance.now() - t0).toFixed(1) + " ms per frame");
 }
 
 // ---------- BUTTONS ----------
 function halt() {
-  running = false; held = null; nav = null; navCmd = "STOP";
+  running = false; held = null;
   state = { turning: null, reverseUntil: 0 };
   send("REMOTE");                              // firmware stops the motors
 }
@@ -232,6 +226,22 @@ for (const button of document.querySelectorAll(".pad button")) {
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) halt(); });
 
+// ========== ADDED: GPS ROUTE and GO TO A PLACE ==========
+let nav = null, navCmd = "STOP", lastRoad = null, lastRoadAt = 0, videoTime = -1;
+
+// Optional left/right swap, applied on top of send()
+const plainSend = send;
+send = cmd => {
+  plainSend($("swap").checked ? ({ LEFT: "RIGHT", RIGHT: "LEFT" }[cmd] ?? cmd) : cmd);
+  if (characteristic) lastCmd = cmd;
+};
+
+// Take the L, C, R values the camera shows on screen
+function readRoad(now) {
+  if (video.currentTime !== videoTime) { videoTime = video.currentTime; lastRoadAt = now; }
+  lastRoad = ["zl", "zc", "zr"].map(id => parseInt($(id).textContent.slice(2)) || 0);
+}
+
 // ---------- GPS ROUTE ----------
 const TIMED_MAX = 5;   // up to this many metres: timed. Longer: GPS
 let gpsCmd = "STOP", gps = null, fix = null, heading = null, headingAt = 0, sensorsOn = false;
@@ -250,7 +260,7 @@ function bearing(a, b) {                        // direction from a to b, 0 = no
     Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(d))) + 360) % 360;
 }
 const showStart = () => { if (fix) $("startAt").textContent =
-  "Start: " + fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m)"; };
+  "Start: " + fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m" + (fix.acc > 20 ? ", too weak: go outside" : ", ready") + ")"; };
 const showGps = () => $("gi").textContent =
   (fix ? fix.lat.toFixed(6) + ", " + fix.lon.toFixed(6) + " (\u00b1" + fix.acc.toFixed(0) + " m)" : "Waiting for GPS") +
   " | facing " + (heading === null ? "?" : heading.toFixed(0) + "\u00b0");
@@ -432,25 +442,6 @@ function parsePlace(text) {
   return { lat: +m[1], lon: +m[2] };
 }
 
-// Saved places (kept in this browser)
-let places = [];
-try { places = JSON.parse(localStorage.getItem("places")) || []; } catch {}
-function showPlaces() {
-  $("saved").length = 1;
-  for (const p of places) $("saved").add(new Option(p.name, p.lat + ", " + p.lon));
-}
-$("saveSpot").onclick = () => {
-  startSensors();
-  if (!fix || fix.acc > 10) return ntell("Wait for GPS accuracy of 10 m or better, then press again");
-  const name = prompt("Name of this place");
-  if (!name) return;
-  places.push({ name, lat: +fix.lat.toFixed(6), lon: +fix.lon.toFixed(6) });
-  try { localStorage.setItem("places", JSON.stringify(places)); } catch {}
-  showPlaces(); ntell("Saved " + name);
-};
-$("saved").onchange = () => { if ($("saved").value) $("dest").value = $("saved").value; };
-showPlaces();
-
 // Points to drive through along mapped footpaths
 async function footRoute(from, to) {
   const url = ROUTER + from.lon + "," + from.lat + ";" + to.lon + "," + to.lat + "?overview=simplified&geometries=geojson&alternatives=true";
@@ -476,7 +467,7 @@ async function startNav() {
   planning = true; const id = ++planId;
   for (let waited = 0; ; waited += 0.5) {
     const missing = !fix || performance.now() - fix.t > 10000 ? "your location" :
-      fix.acc > 15 ? "better GPS accuracy (now \u00b1" + fix.acc.toFixed(0) + " m)" :
+      fix.acc > 20 ? "better GPS accuracy (now \u00b1" + fix.acc.toFixed(0) + " m)" :
       gyro === null || heading === null ? "gyroscope and compass" : "";
     if (!missing) break;
     if (waited >= 90) { planning = false; return ntell("Could not get " + missing + ". Go to an open place and press Go again"); }
@@ -506,7 +497,7 @@ async function startNav() {
   navigator.wakeLock?.request("screen").catch(() => {});
 }
 
-function endNav(text) { halt(); ntell(text); return "STOP"; }
+function endNav(text) { nav = null; navCmd = "STOP"; halt(); ntell(text); $("gs").textContent = ""; return "STOP"; }
 
 // Start turning away from an obstacle
 function startAvoid(n, zones, err, dist) {
@@ -526,7 +517,7 @@ function navStep(zones, need, now) {
   if (now - gyroAt > 1000) return endNav("Stopped: no gyroscope reading");
   if (now - lastRoadAt > 700) { ntell("Paused: no camera picture"); return "STOP"; }
   if (!fix || now - fix.t > 4000) { n.leg = null; ntell("Paused: waiting for GPS"); return "STOP"; }
-  if (fix.acc > 20) { n.leg = null; ntell("Paused: weak GPS"); return "STOP"; }
+  if (fix.acc > 25) { n.leg = null; ntell("Paused: weak GPS"); return "STOP"; }
 
   const goal = n.points[n.i], final = n.i === n.points.length - 1;
   const dist = distance(fix, goal);
@@ -623,7 +614,10 @@ $("navGo").onclick = startNav;
 setInterval(() => {
   if (!nav) return;
   if (!characteristic && !$("dry").checked) return endNav("Robot disconnected");
-  navCmd = navStep(lastRoad, +$("need").value, performance.now());
+  const now = performance.now();
+  readRoad(now);
+  navCmd = navStep(lastRoad, +$("need").value, now);
+  if (nav) $("gs").textContent = "Robot command: " + navCmd;
   if (nav && !$("dry").checked) keep(navCmd);
 }, 40);
 
