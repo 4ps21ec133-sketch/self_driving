@@ -31,6 +31,7 @@
 <button id="stop">STOP</button>
 
 <p>Motor test (press and hold)</p>
+<label><input type="checkbox" id="swap"> Swap left and right motors</label>
 <div class="pad">
   <button data-cmd="FORWARD">Forward</button><br>
   <button data-cmd="LEFT">Left</button>
@@ -45,13 +46,14 @@
 <hr>
 <h3>Go to a place</h3>
 <div id="startAt" style="font-size:18px;margin:6px">Start: finding your location...</div>
-<p>In Google Maps, long-press the place, copy the two numbers and paste them here.<br>
+<p><a href="https://www.google.com/maps" target="_blank" style="color:#9cf">Open Google Maps</a>, long-press the place, copy the two numbers and paste them here.<br>
   <input id="dest" placeholder="12.971600, 77.594600" style="width:90%;max-width:400px;font-size:17px"></p>
 <button id="saveSpot">Save where I am now</button>
 <select id="saved" style="font-size:17px;max-width:90%"><option value="">Saved places</option></select>
-<label><input type="checkbox" id="paths"> Follow footpaths on the map (needs internet)</label>
+<label><input type="checkbox" id="paths" checked> Follow footpaths on the map (needs internet)</label>
 <label>Go-around step (m): <input id="side" type="number" value="1.5" min="0.5" max="5" step="0.5" style="width:55px"></label>
 <button id="navGo">Go to destination</button>
+<div id="routeInfo"></div>
 <div id="ns" style="font-size:18px;color:#80d8ff;min-height:48px"></div>
 <div style="font-size:12px;opacity:.7">Footpath routes: &copy; <a href="https://www.openstreetmap.org/copyright" style="color:#9cf">OpenStreetMap contributors</a>, routing by FOSSGIS. <a href="https://www.openstreetmap.org/fixthemap" style="color:#9cf">Fix the map</a></div>
 
@@ -63,7 +65,7 @@
   Forward / reverse: <input id="perM" type="number" value="5" min="0.1" step="0.1" style="width:55px">
   After left / right: <input id="perMT" type="number" value="2.5" min="0.1" step="0.1" style="width:55px"></p>
 <label><input type="checkbox" id="steer"> Straighten using gyroscope</label>
-<label><input type="checkbox" id="flip"> Flip gyroscope direction</label>
+<label><input type="checkbox" id="flip" checked> Flip gyroscope direction</label>
 <button id="gpsOn">Start GPS + compass</button><button id="gpsRun">Run GPS route</button>
 <div id="dbg" style="font-size:20px;margin:6px">Gyro: press Start GPS + compass</div>
 <div id="gi">GPS off</div>
@@ -95,7 +97,8 @@ let queue = Promise.resolve(), pending = 0, lastCmd = "", lastAt = 0;
 function send(cmd) {
   if (!characteristic) return;
   pending++; lastCmd = cmd; lastAt = performance.now();
-  const data = new TextEncoder().encode(cmd);
+  const swapped = $("swap").checked && { LEFT: "RIGHT", RIGHT: "LEFT" }[cmd];
+  const data = new TextEncoder().encode(swapped || cmd);
   queue = queue.then(() => characteristic?.writeValueWithResponse(data))
                .catch(e => status("Send failed: " + e.message))
                .finally(() => pending--);
@@ -430,7 +433,8 @@ const ntell = text => { $("ns").textContent = text; };
 
 // Accepts "12.97, 77.59" or a long Google Maps link that contains the numbers
 function parsePlace(text) {
-  const m = text.match(/(?:@|[?&]q=|^\s*\(?)\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+  const m = text.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||      // the pin inside a place link
+            text.match(/(?:@|[?&](?:q|query)=|^[^\d-]*)(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)/);
   if (!m || Math.abs(+m[1]) > 90 || Math.abs(+m[2]) > 180) return null;
   return { lat: +m[1], lon: +m[2] };
 }
@@ -456,11 +460,13 @@ showPlaces();
 
 // Points to drive through along mapped footpaths
 async function footRoute(from, to) {
-  const url = ROUTER + from.lon + "," + from.lat + ";" + to.lon + "," + to.lat + "?overview=simplified&geometries=geojson";
+  const url = ROUTER + from.lon + "," + from.lat + ";" + to.lon + "," + to.lat + "?overview=simplified&geometries=geojson&alternatives=true";
   const reply = await fetch(url, { signal: AbortSignal.timeout(10000) });
   const data = await reply.json();
   if (data.code !== "Ok") throw new Error(data.message || data.code);
-  return data.routes[0].geometry.coordinates.map(([lon, lat]) => ({ lat, lon }));
+  const best = data.routes.reduce((a, b) => b.distance < a.distance ? b : a);   // shortest offered
+  $("routeInfo").textContent = "Route: " + best.distance.toFixed(0) + " m (shortest of " + data.routes.length + ")";
+  return best.geometry.coordinates.map(([lon, lat]) => ({ lat, lon }));
 }
 
 let planning = false, planId = 0;
@@ -469,7 +475,8 @@ async function startNav() {
   if (!floor) return ntell("Press Learn floor first");
   if (!characteristic && !$("dry").checked) return ntell("Connect the robot first");
   const dest = parsePlace($("dest").value);
-  if (!dest) return ntell("Enter the destination as: latitude, longitude");
+  if (!dest) return ntell("Paste the two numbers (latitude, longitude). Short maps.app.goo.gl links cannot be read");
+  $("routeInfo").textContent = "";
   startSensors();
 
   // The starting point comes from GPS. Wait here until it is good enough
@@ -637,6 +644,12 @@ for (const id of ["stop", "start", "learn", "gpsRun"]) $(id).addEventListener("c
 $("dry").addEventListener("change", cancelNav);
 for (const button of document.querySelectorAll(".pad button")) button.addEventListener("pointerdown", cancelNav, true);
 document.addEventListener("visibilitychange", () => { if (document.hidden) cancelNav(); });
+
+// Remember these two settings on this phone
+for (const id of ["swap", "flip"]) {   // flip starts ticked
+  try { const v = localStorage.getItem("opt2_" + id); if (v !== null) $(id).checked = v === "1"; } catch {}
+  $(id).addEventListener("change", () => { try { localStorage.setItem("opt2_" + id, $(id).checked ? "1" : "0"); } catch {} });
+}
 
 // Ask for location as soon as the page opens
 startSensors();
